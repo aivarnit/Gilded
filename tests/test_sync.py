@@ -123,5 +123,56 @@ gs.build_feed(NoIndexAPI(), cfg, fp2)
 fn = json.load(gzip.open(fp2, "rt"))
 assert list(fn["houses"]) == ["111"] and fn["houses"]["111"]["name"] == "Alliance (Normal)", fn["houses"].keys()
 assert fn["houses"]["111"]["items"]["2589"][0] == 7
+# ---------------------------------------------------------------- follow Blizzard's own links
+B = "https://us.api.blizzard.com"
+class LinkAPI(FakeAPI):
+    """Auctions moved to brand-new URLs; only the links in responses know where."""
+    base, region, cfg = B, "us", {"locale": "en_US"}
+    def get(self, path, ns, params=None, if_modified_since=None):
+        if path == "/data/wow/ruleset/index":
+            return {"rulesets": [{"key": {"href": B + "/data/wow/ruleset/2?namespace=dynamic-forever-us"}, "id": 2}]}, None, 200
+        if "/auctions" in path:
+            return None, None, 404                                # old paths are gone
+        return FakeAPI.get(self, path, ns, params, if_modified_since)
+    def get_href(self, href, if_modified_since=None):
+        path = href.split("?")[0].replace(B, "")
+        if path == "/data/wow/ruleset/2":
+            return {"auctions": {"href": B + "/data/wow/market/2/houses?namespace=dynamic-forever-us"}}, None, 200
+        if path == "/data/wow/market/2/houses":
+            return {"auctions": [{"key": {"href": B + "/data/wow/market/house/111?namespace=dynamic-forever-us"}, "id": 111, "name": "Alliance"}]}, None, 200
+        if path == "/data/wow/market/house/111":
+            return {"auctions": [{"id": 5, "item": {"id": 9999}, "buyout": 250, "quantity": 1, "time_left": "LONG"}],
+                    "commodities": {"href": B + "/data/wow/market/house/111/goods?namespace=dynamic-forever-us"}}, None, 200
+        if path == "/data/wow/market/house/111/goods":
+            return {"auctions": [{"id": 6, "item": {"id": 2589}, "unit_price": 6, "quantity": 9, "time_left": "LONG"}]}, None, 200
+        return None, None, 404
+gs.CACHE_DIR = os.path.join(tmp, "cache_links")
+fp3 = os.path.join(tmp, "feed-links.json.gz")
+gs.build_feed(LinkAPI(), cfg, fp3)
+fl = json.load(gzip.open(fp3, "rt"))
+assert list(fl["houses"]) == ["111"], fl["houses"].keys()
+assert fl["houses"]["111"]["items"]["9999"][0] == 250 and fl["houses"]["111"]["items"]["2589"][0] == 6
+
+# ---------------------------------------------------------------- nothing answers: probe, then fail
+probed = []
+class DeadAPI(FakeAPI):
+    base, region, cfg = B, "us", {"locale": "en_US"}
+    def get(self, path, ns, params=None, if_modified_since=None):
+        if path.startswith("/data/wow/ruleset") or "/auctions" in path:
+            return None, None, 404
+        return FakeAPI.get(self, path, ns, params, if_modified_since)
+    def get_href(self, href, if_modified_since=None):
+        return None, None, 404
+    def fetch(self, url, if_modified_since=None):
+        probed.append(url)
+        return None, None, 404
+gs.CACHE_DIR = os.path.join(tmp, "cache_dead")
+try:
+    gs.build_feed(DeadAPI(), cfg, os.path.join(tmp, "feed-dead.json.gz"))
+    raise AssertionError("should have failed")
+except SystemExit as e:
+    assert "probe" in str(e)
+assert len(probed) >= 20 and any("dynamic-forever-us" in u for u in probed)
+assert not os.path.exists(os.path.join(tmp, "feed-dead.json.gz")), "empty feed must not be published"
 print("sync tests passed")
 print(addon)

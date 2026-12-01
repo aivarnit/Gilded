@@ -100,7 +100,20 @@ class Blizzard:
         q = {"namespace": f"{namespace}-{self.region}", "locale": self.cfg["locale"]}
         if params:
             q.update(params)
-        url = self.base + path + "?" + urllib.parse.urlencode(q)
+        return self.fetch(self.base + path + "?" + urllib.parse.urlencode(q), if_modified_since)
+
+    def get_href(self, href, if_modified_since=None):
+        """Follow a link from a Blizzard response (it already carries the right namespace)."""
+        parts = urllib.parse.urlsplit(href)
+        q = dict(urllib.parse.parse_qsl(parts.query))
+        q.setdefault("locale", self.cfg["locale"])
+        if "namespace" not in q:
+            q["namespace"] = f"dynamic-forever-{self.region}"
+        base = f"{parts.scheme or 'https'}://{parts.netloc or self.base.split('://')[1]}"
+        return self.fetch(base + parts.path + "?" + urllib.parse.urlencode(q), if_modified_since)
+
+    def fetch(self, url, if_modified_since=None):
+        self.last_url = url
         for attempt in range(5):
             self.limiter.wait()
             headers = {"Authorization": "Bearer " + self._auth(), "Accept-Encoding": "identity"}
@@ -113,17 +126,17 @@ class Blizzard:
             except urllib.error.HTTPError as e:
                 if e.code == 304:
                     return None, if_modified_since, 304
-                if e.code == 404:
-                    return None, None, 404
                 if e.code == 401:
                     self.token = None
                     continue
                 if e.code in (429, 500, 502, 503, 504):
                     time.sleep(1.5 * (attempt + 1))
                     continue
-                raise
+                return None, None, e.code
             except (urllib.error.URLError, TimeoutError, ConnectionError):
                 time.sleep(2 * (attempt + 1))
+            except ValueError:
+                return None, None, -1  # not JSON
         return None, None, 0
 
 
@@ -410,26 +423,77 @@ KNOWN_HOUSES = {
 }
 
 
+def _href(obj):
+    if isinstance(obj, dict):
+        if isinstance(obj.get("href"), str):
+            return obj["href"]
+        if isinstance(obj.get("key"), dict):
+            return obj["key"].get("href")
+    return None
+
+
 def house_index(api, ruleset):
-    """List of (house id, name). Blizzard has changed this endpoint's URL since launch, so try
-    the variants, then other rulesets, then fall back to the known house ids."""
+    """List of (house id, name, house url or None). Blizzard has moved Forever's auction URLs
+    since launch, so: (1) follow the links in Blizzard's own responses, (2) try the known
+    paths, (3) fall back to the known house ids."""
     rulesets = [ruleset]
-    idx, _, _ = api.get("/data/wow/ruleset/index", "dynamic")
+    idx, _, st_idx = api.get("/data/wow/ruleset/index", "dynamic")
+    log(f"Ruleset index: HTTP {st_idx}")
+    links = {}
     for r in (idx or {}).get("rulesets", []):
-        if r.get("id") and r["id"] not in rulesets:
-            rulesets.append(r["id"])
+        rid = r.get("id")
+        if rid:
+            links[rid] = _href(r)
+            if rid not in rulesets:
+                rulesets.append(rid)
+    # (1) follow links: ruleset -> its "auctions" link -> house list -> each house's link
+    for rs in rulesets:
+        if not links.get(rs):
+            continue
+        detail, _, st = api.get_href(links[rs])
+        auctions_link = _href((detail or {}).get("auctions"))
+        log(f"Ruleset {rs}: HTTP {st}, auctions link: {auctions_link}")
+        if not auctions_link:
+            continue
+        data, _, st = api.get_href(auctions_link)
+        houses = [(h["id"], h.get("name") or KNOWN_HOUSES.get(h["id"]) or f"House {h['id']}", _href(h))
+                  for h in (data or {}).get("auctions", []) if isinstance(h, dict) and h.get("id")]
+        log(f"Auction house list via link: HTTP {st}, {len(houses)} houses")
+        if houses:
+            return houses
+    # (2) known path forms
     for rs in rulesets:
         for path in (f"/data/wow/ruleset/{rs}/auctions/", f"/data/wow/ruleset/{rs}/auctions"):
             data, _, status = api.get(path, "dynamic")
-            houses = [(h["id"], h.get("name") or KNOWN_HOUSES.get(h["id"]) or f"House {h['id']}")
-                      for h in (data or {}).get("auctions", []) if h.get("id")]
+            houses = [(h["id"], h.get("name") or KNOWN_HOUSES.get(h["id"]) or f"House {h['id']}", _href(h))
+                      for h in (data or {}).get("auctions", []) if isinstance(h, dict) and h.get("id")]
             if houses:
-                if rs != ruleset:
-                    log(f"Auction house list found under ruleset {rs} ({path}).")
                 return houses
             log(f"Auction house list {path}: HTTP {status}")
+    # (3) known ids
     log("Blizzard's auction house list is unavailable; trying the known house ids 110-125 directly.")
-    return sorted(KNOWN_HOUSES.items())
+    return [(hid, name, None) for hid, name in sorted(KNOWN_HOUSES.items())]
+
+
+def probe(api, ruleset):
+    """Print which Forever endpoints answer, to find where Blizzard moved the auction data."""
+    log("---- API probe: no auction data found, checking which endpoints answer ----")
+    region = api.region
+    tries = []
+    for ns in (f"dynamic-forever-{region}", f"dynamic-classic-{region}", f"dynamic-{region}"):
+        for path in ("/data/wow/ruleset/index", f"/data/wow/ruleset/{ruleset}", f"/data/wow/ruleset/{ruleset}/auctions/",
+                     f"/data/wow/ruleset/{ruleset}/auctions/111", f"/data/wow/ruleset/{ruleset}/auctions/111/commodities",
+                     f"/data/wow/ruleset/{ruleset}/auctions/index", "/data/wow/auctions/111", "/data/wow/auctions/index",
+                     "/data/wow/connected-realm/index", "/data/wow/realm/index", "/data/wow/auctions/commodities"):
+            tries.append((ns, path))
+    for ns, path in tries:
+        url = api.base + path + "?" + urllib.parse.urlencode({"namespace": ns, "locale": api.cfg["locale"]})
+        data, _, st = api.fetch(url)
+        snippet = ""
+        if data is not None:
+            snippet = json.dumps(data)[:220]
+        log(f"  {st:>4}  {ns:<24} {path}  {snippet}")
+    log("---- end of probe ----")
 
 
 def ruleset_name(api, ruleset):
@@ -443,7 +507,7 @@ def list_houses(api, cfg):
     for r in (data or {}).get("rulesets", []):
         print(f"  {r.get('id'):>3}  {r.get('name')}")
     print(f"\nAuction houses listed under ruleset {cfg['ruleset_id']}:")
-    for hid, name in house_index(api, cfg["ruleset_id"]):
+    for hid, name, _link in house_index(api, cfg["ruleset_id"]):
         payload, _, _ = api.get(f"/data/wow/ruleset/{cfg['ruleset_id']}/auctions/{hid}/commodities", "dynamic")
         n = len((payload or {}).get("auctions", []))
         print(f"  {hid:>4}  {name:<30} {n} commodity listings")
@@ -460,16 +524,27 @@ def collect_houses(api, ruleset, wanted="all", use_state=False):
     state = load_json("state.json", {}) if use_state else {}
     changed = False
     raw = {}
-    for hid, name in houses:
+    for hid, name, link in houses:
         listings = {}
         auctions = {}
         fresh = True
         any_data = False
+        statuses = []
+        commodities_link = None
         for suffix in ("", "/commodities"):
             path = f"/data/wow/ruleset/{ruleset}/auctions/{hid}{suffix}"
             key = f"{ruleset}:{path}"
             prev = state.get(key)
-            payload, lm, status = api.get(path, "dynamic", if_modified_since=prev and prev.get("lm"))
+            lm_prev = prev and prev.get("lm")
+            if suffix == "" and link:
+                payload, lm, status = api.get_href(link, lm_prev)
+                commodities_link = _href((payload or {}).get("commodities"))
+            elif suffix and (commodities_link or link):
+                cl = commodities_link or (link.split("?")[0].rstrip("/") + "/commodities" + ("?" + link.split("?", 1)[1] if "?" in link else ""))
+                payload, lm, status = api.get_href(cl, lm_prev)
+            else:
+                payload, lm, status = api.get(path, "dynamic", if_modified_since=lm_prev)
+            statuses.append(status)
             if status == 304 and prev:
                 for item_id, ls in prev.get("listings", {}).items():
                     listings.setdefault(int(item_id), []).extend(tuple(x) for x in ls)
@@ -488,7 +563,8 @@ def collect_houses(api, ruleset, wanted="all", use_state=False):
             changed = True
         if any_data:
             raw[hid] = (name, listings, auctions if fresh else None)
-        log(f"House {hid} {name}: {sum(len(v) for v in listings.values())} listings, {len(listings)} items")
+        log(f"House {hid} {name}: {sum(len(v) for v in listings.values())} listings, {len(listings)} items"
+            f" (HTTP {'/'.join(str(x) for x in statuses)})")
     if use_state and changed:
         save_json("state.json", state)
     return raw, changed
@@ -530,7 +606,8 @@ def build_feed(api, cfg, out_path, refresh_static=False):
         feed["houses"][str(hid)] = {"name": name, "items": {str(k): list(v) for k, v in summarize(listings, vendor, sales[:2]).items()}}
     feed["salesSince"] = since
     if not feed["houses"]:
-        sys.exit("No auction data came back from Blizzard; not publishing an empty feed.")
+        probe(api, ruleset)
+        sys.exit("No auction data came back from Blizzard; not publishing an empty feed. See the probe above.")
     os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
     tmp = out_path + ".tmp"
     with gzip.open(tmp, "wt", encoding="utf-8") as f:

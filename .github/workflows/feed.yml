@@ -30,8 +30,9 @@ jobs:
         with:
           python-version: "3.12"
 
-      # vendor prices and recipes are downloaded once and reused between runs
-      - uses: actions/cache@v4
+      # vendor prices, recipes and the last snapshot (for sales) are reused between runs,
+      # and saved even when a run fails so a retry doesn't download everything again
+      - uses: actions/cache/restore@v4
         with:
           path: GildedSync/cache
           key: feed-static-${{ matrix.region }}-${{ github.run_id }}
@@ -43,6 +44,12 @@ jobs:
           BLIZZARD_CLIENT_SECRET: ${{ secrets.BLIZZARD_CLIENT_SECRET }}
           BLIZZARD_REGION: ${{ matrix.region }}
         run: python GildedSync/gilded_sync.py --feed out/feed-${{ matrix.region }}.json.gz
+
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: GildedSync/cache
+          key: feed-static-${{ matrix.region }}-${{ github.run_id }}
 
       - name: Publish to the "feed" release
         env:
