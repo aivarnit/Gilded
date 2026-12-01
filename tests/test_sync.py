@@ -174,5 +174,14 @@ except SystemExit as e:
     assert "probe" in str(e)
 assert len(probed) >= 20 and any("dynamic-forever-us" in u for u in probed)
 assert not os.path.exists(os.path.join(tmp, "feed-dead.json.gz")), "empty feed must not be published"
+# ---------------------------------------------------------------- the real client asks for Forever, not retail
+real = gs.Blizzard(dict(cfg, client_id="x", client_secret="y", region="us"))
+seen = []
+real.fetch = lambda url, ims=None: (seen.append(url), (None, None, 404))[1]
+real.get("/data/wow/ruleset/index", "dynamic")
+real.get("/data/wow/item/1", "static")
+assert "namespace=dynamic-forever-us" in seen[0] and "namespace=static-forever-us" in seen[1], seen
+eu = gs.Blizzard(dict(cfg, client_id="x", client_secret="y", region="eu"))
+assert eu.namespace("dynamic") == "dynamic-forever-eu"
 print("sync tests passed")
 print(addon)

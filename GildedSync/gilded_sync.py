@@ -97,10 +97,14 @@ class Blizzard:
 
     def get(self, path, namespace, params=None, if_modified_since=None):
         """Returns (json_or_None, last_modified, status). 304 -> (None, lm, 304)."""
-        q = {"namespace": f"{namespace}-{self.region}", "locale": self.cfg["locale"]}
+        q = {"namespace": self.namespace(namespace), "locale": self.cfg["locale"]}
         if params:
             q.update(params)
         return self.fetch(self.base + path + "?" + urllib.parse.urlencode(q), if_modified_since)
+
+    def namespace(self, kind):
+        """'dynamic' -> 'dynamic-forever-us'. Without '-forever' Blizzard serves retail WoW."""
+        return f"{kind}-forever-{self.region}"
 
     def get_href(self, href, if_modified_since=None):
         """Follow a link from a Blizzard response (it already carries the right namespace)."""
@@ -243,7 +247,7 @@ def update_sales(key, auctions, now=None):
     """Returns (sold_last_hour_per_item, sold_last_24h_per_item, tracked_since)."""
     import gzip
     now = int(now or time.time())
-    path = os.path.join(CACHE_DIR, f"sales-{key}.json.gz")
+    path = os.path.join(CACHE_DIR, f"sales-forever-{key}.json.gz")
     st = {}
     try:
         with gzip.open(path, "rt", encoding="utf-8") as f:
@@ -288,10 +292,10 @@ def sales_for(key, auctions):
     """update_sales when we have fresh auctions; otherwise reuse what we computed last time."""
     if auctions is not None:
         res = update_sales(key, auctions)
-        save_json(f"sales-last-{key}.json", {"h": {str(k): v for k, v in res[0].items()},
+        save_json(f"sales-last-forever-{key}.json", {"h": {str(k): v for k, v in res[0].items()},
                                               "d": {str(k): v for k, v in res[1].items()}, "since": res[2]})
         return res
-    last = load_json(f"sales-last-{key}.json", None)
+    last = load_json(f"sales-last-forever-{key}.json", None)
     if last:
         return ({int(k): v for k, v in last["h"].items()}, {int(k): v for k, v in last["d"].items()}, last["since"])
     return ({}, {}, int(time.time()))
@@ -299,7 +303,7 @@ def sales_for(key, auctions):
 
 # --------------------------------------------------------------------------- static data
 def fetch_vendor_prices(api, item_ids, refresh):
-    cache = {} if refresh else load_json("items.json", {})
+    cache = {} if refresh else load_json("items-forever.json", {})
     todo = [i for i in item_ids if str(i) not in cache]
     if not todo:
         return cache
@@ -319,13 +323,13 @@ def fetch_vendor_prices(api, item_ids, refresh):
             done += 1
             if done % 500 == 0:
                 log(f"  {done}/{len(todo)}")
-                save_json("items.json", cache)
-    save_json("items.json", cache)
+                save_json("items-forever.json", cache)
+    save_json("items-forever.json", cache)
     return cache
 
 
 def fetch_recipes(api, refresh):
-    cache = None if refresh else load_json("recipes.json", None)
+    cache = None if refresh else load_json("recipes-forever.json", None)
     if cache:
         return cache
     log("Downloading the recipe list (one time, cached afterwards)...")
@@ -366,7 +370,7 @@ def fetch_recipes(api, refresh):
             if res:
                 recipes[res[0]] = res[1]
     log(f"  {len(recipes)} craftable recipes")
-    save_json("recipes.json", recipes)
+    save_json("recipes-forever.json", recipes)
     return recipes
 
 
