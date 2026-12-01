@@ -1,0 +1,24 @@
+## Interface: 16001
+## Title: Gilded
+## Notes: Vendor flips, crafting profit, shopping lists, a full gold ledger and bag value for WoW: Forever. Optional live prices from the official Blizzard API via Gilded Sync.
+## Author: You
+## Version: 1.4.2
+## SavedVariables: GildedDB
+## SavedVariablesPerCharacter: GildedCharDB
+## IconTexture: Interface\Icons\INV_Misc_Coin_02
+## AddonCompartmentFunc: Gilded_OnAddonCompartmentClick
+## AddonCompartmentFuncOnEnter: Gilded_OnAddonCompartmentEnter
+## AddonCompartmentFuncOnLeave: Gilded_OnAddonCompartmentLeave
+
+Data\SyncData.lua
+Core.lua
+Prices.lua
+Vendor.lua
+Scanner.lua
+Buyer.lua
+Crafting.lua
+Ledger.lua
+Tooltip.lua
+UI.lua
+Minimap.lua
+AHTab.lua

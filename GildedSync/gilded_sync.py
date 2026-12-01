@@ -1,0 +1,594 @@
+#!/usr/bin/env python3
+"""
+Gilded Sync: pulls WoW: Forever auction house data from Blizzard's official
+Game Data API and writes it into the Gilded addon (Data/SyncData.lua).
+
+- Uses only the Python standard library. No installers, no background service.
+- Talks only to oauth.battle.net and {region}.api.blizzard.com.
+- You use your OWN free API key from https://develop.battle.net (see README).
+
+Usage:
+  python gilded_sync.py              run once
+  python gilded_sync.py --loop       keep running, refresh every interval_minutes
+  python gilded_sync.py --houses     list the auction houses for your ruleset and exit
+  python gilded_sync.py --refresh-static   re-download vendor prices and recipes
+"""
+import argparse
+import base64
+import json
+import os
+import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+CONFIG_PATH = os.path.join(HERE, "config.json")
+CACHE_DIR = os.path.join(HERE, "cache")
+DEFAULT_CONFIG = {
+    "client_id": "PASTE_YOUR_CLIENT_ID_HERE",
+    "client_secret": "PASTE_YOUR_CLIENT_SECRET_HERE",
+    "region": "us",
+    "locale": "en_US",
+    "ruleset_id": 2,
+    "houses": "all",
+    "addon_folder": r"C:\Program Files (x86)\World of Warcraft\_forever_\Interface\AddOns\Gilded",
+    "interval_minutes": 60,
+    "fetch_vendor_prices": True,
+    "fetch_recipes": True,
+}
+
+
+def log(msg):
+    print(time.strftime("[%H:%M:%S] ") + msg, flush=True)
+
+
+# --------------------------------------------------------------------------- HTTP
+class RateLimiter:
+    """Blizzard allows 100 requests/second; stay well under it."""
+
+    def __init__(self, per_second=40):
+        self.interval = 1.0 / per_second
+        self.lock = threading.Lock()
+        self.next = 0.0
+
+    def wait(self):
+        with self.lock:
+            now = time.monotonic()
+            if now < self.next:
+                time.sleep(self.next - now)
+            self.next = max(now, self.next) + self.interval
+
+
+class Blizzard:
+    def __init__(self, cfg):
+        self.cfg = cfg
+        self.region = cfg["region"].lower()
+        self.base = f"https://{self.region}.api.blizzard.com"
+        self.token = None
+        self.token_expires = 0
+        self.limiter = RateLimiter()
+
+    def _auth(self):
+        if self.token and time.time() < self.token_expires - 300:
+            return self.token
+        creds = f'{self.cfg["client_id"]}:{self.cfg["client_secret"]}'.encode()
+        req = urllib.request.Request(
+            "https://oauth.battle.net/token",
+            data=b"grant_type=client_credentials",
+            headers={
+                "Authorization": "Basic " + base64.b64encode(creds).decode(),
+                "Content-Type": "application/x-www-form-urlencoded",
+            },
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                data = json.load(r)
+        except urllib.error.HTTPError as e:
+            if e.code in (400, 401):
+                sys.exit("Blizzard rejected your client_id / client_secret. Check config.json.")
+            raise
+        self.token = data["access_token"]
+        self.token_expires = time.time() + data.get("expires_in", 86400)
+        return self.token
+
+    def get(self, path, namespace, params=None, if_modified_since=None):
+        """Returns (json_or_None, last_modified, status). 304 -> (None, lm, 304)."""
+        q = {"namespace": f"{namespace}-{self.region}", "locale": self.cfg["locale"]}
+        if params:
+            q.update(params)
+        url = self.base + path + "?" + urllib.parse.urlencode(q)
+        for attempt in range(5):
+            self.limiter.wait()
+            headers = {"Authorization": "Bearer " + self._auth(), "Accept-Encoding": "identity"}
+            if if_modified_since:
+                headers["If-Modified-Since"] = if_modified_since
+            req = urllib.request.Request(url, headers=headers)
+            try:
+                with urllib.request.urlopen(req, timeout=120) as r:
+                    return json.load(r), r.headers.get("Last-Modified"), r.status
+            except urllib.error.HTTPError as e:
+                if e.code == 304:
+                    return None, if_modified_since, 304
+                if e.code == 404:
+                    return None, None, 404
+                if e.code == 401:
+                    self.token = None
+                    continue
+                if e.code in (429, 500, 502, 503, 504):
+                    time.sleep(1.5 * (attempt + 1))
+                    continue
+                raise
+            except (urllib.error.URLError, TimeoutError, ConnectionError):
+                time.sleep(2 * (attempt + 1))
+        return None, None, 0
+
+
+# --------------------------------------------------------------------------- cache
+def load_json(name, default):
+    path = os.path.join(CACHE_DIR, name)
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return default
+
+
+def save_json(name, data):
+    os.makedirs(CACHE_DIR, exist_ok=True)
+    path = os.path.join(CACHE_DIR, name)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f)
+    os.replace(tmp, path)
+
+
+# --------------------------------------------------------------------------- pricing
+def stats(listings):
+    """Same math as the addon: min, market (cheapest 25%, outliers removed), quantity."""
+    if not listings:
+        return None
+    listings.sort(key=lambda x: x[0])
+    total = sum(q for _, q in listings)
+    want = max(1, -(-total * 25 // 100))
+
+    def avg_up_to(limit):
+        n = s = 0
+        for unit, qty in listings:
+            if limit is not None and unit > limit:
+                break
+            take = min(qty, want - n)
+            if take <= 0:
+                break
+            n += take
+            s += unit * take
+        return s / n if n else None
+
+    avg = avg_up_to(None)
+    market = avg_up_to(avg * 1.5) or avg
+    return int(listings[0][0]), int(round(market)), total
+
+
+def collect_listings(payload, into, auctions=None):
+    for a in (payload or {}).get("auctions", []):
+        item = a.get("item") or {}
+        item_id = item.get("id")
+        qty = a.get("quantity") or 1
+        if not item_id:
+            continue
+        if auctions is not None and a.get("id") is not None:
+            auctions[str(a["id"])] = (item_id, qty, a.get("time_left") or "")
+        if a.get("unit_price"):
+            unit = a["unit_price"]
+        elif a.get("buyout"):
+            unit = a["buyout"] / qty
+        else:
+            continue  # bid-only auction
+        into.setdefault(item_id, []).append((unit, qty))
+
+
+def summarize(listings, vendor, sales=None):
+    """Row per item: min, market, qty, flipQty, flipProfit[, soldLastHour, soldLast24h]."""
+    last_hour, day = sales or ({}, {})
+    out = {}
+    for item_id, ls in listings.items():
+        s = stats(ls)
+        if not s:
+            continue
+        flip_qty = flip_profit = 0
+        sell = vendor.get(str(item_id))
+        if sell:
+            for unit, qty in ls:
+                if unit < sell:
+                    flip_qty += qty
+                    flip_profit += (sell - unit) * qty
+        row = (s[0], s[1], s[2], flip_qty, int(flip_profit))
+        if sales is not None:
+            row += (last_hour.get(item_id, 0), day.get(item_id, 0))
+        out[item_id] = row
+    # items that sold out completely still have sales worth knowing about
+    if sales is not None:
+        for item_id, n in day.items():
+            if item_id not in out and n > 0:
+                out[item_id] = (0, 0, 0, 0, 0, last_hour.get(item_id, 0), n)
+    return out
+
+
+# --------------------------------------------------------------------------- sales
+# Blizzard doesn't publish sales. Every auction has an id, though, so compare this hour's
+# snapshot with the last one: an auction that vanished before it could have expired was
+# bought (or, less often, cancelled by its seller). Commodity stacks that shrank were partly
+# bought. Auctions that were already in their last 30 minutes ("SHORT") are not counted,
+# because they may simply have expired.
+SALES_WINDOW = 24 * 3600
+
+
+def update_sales(key, auctions, now=None):
+    """Returns (sold_last_hour_per_item, sold_last_24h_per_item, tracked_since)."""
+    import gzip
+    now = int(now or time.time())
+    path = os.path.join(CACHE_DIR, f"sales-{key}.json.gz")
+    st = {}
+    try:
+        with gzip.open(path, "rt", encoding="utf-8") as f:
+            st = json.load(f)
+    except (OSError, ValueError):
+        pass
+    prev, prev_t = st.get("snap"), st.get("t")
+    hist = st.get("hist", {})
+    since = st.get("since") or now
+    last_hour = {}
+    if prev and prev_t and 300 <= now - prev_t <= 6 * 3600:
+        dt = now - prev_t
+        sold = {}
+        for aid, (item, qty, tl) in prev.items():
+            cur = auctions.get(aid)
+            if cur is None:
+                if tl == "SHORT":
+                    continue
+                sold[item] = sold.get(item, 0) + qty
+            elif cur[1] < qty:
+                sold[item] = sold.get(item, 0) + (qty - cur[1])
+        for item, n in sold.items():
+            hist.setdefault(str(item), []).append([now, n])
+            last_hour[item] = round(n * 3600 / dt, 1)
+    elif prev_t and now - prev_t > 6 * 3600:
+        since = now  # gap too long: start counting again
+        hist = {}
+    cutoff = now - SALES_WINDOW
+    hist = {k: [x for x in v if x[0] > cutoff] for k, v in hist.items()}
+    hist = {k: v for k, v in hist.items() if v}
+    os.makedirs(CACHE_DIR, exist_ok=True)
+    tmp = path + ".tmp"
+    with gzip.open(tmp, "wt", encoding="utf-8") as f:
+        json.dump({"t": now, "since": since, "snap": {k: list(v) for k, v in auctions.items()}, "hist": hist},
+                  f, separators=(",", ":"))
+    os.replace(tmp, path)
+    day = {int(k): sum(n for _, n in v) for k, v in hist.items()}
+    return last_hour, day, since
+
+
+def sales_for(key, auctions):
+    """update_sales when we have fresh auctions; otherwise reuse what we computed last time."""
+    if auctions is not None:
+        res = update_sales(key, auctions)
+        save_json(f"sales-last-{key}.json", {"h": {str(k): v for k, v in res[0].items()},
+                                              "d": {str(k): v for k, v in res[1].items()}, "since": res[2]})
+        return res
+    last = load_json(f"sales-last-{key}.json", None)
+    if last:
+        return ({int(k): v for k, v in last["h"].items()}, {int(k): v for k, v in last["d"].items()}, last["since"])
+    return ({}, {}, int(time.time()))
+
+
+# --------------------------------------------------------------------------- static data
+def fetch_vendor_prices(api, item_ids, refresh):
+    cache = {} if refresh else load_json("items.json", {})
+    todo = [i for i in item_ids if str(i) not in cache]
+    if not todo:
+        return cache
+    log(f"Looking up vendor prices for {len(todo)} new items (one time, cached afterwards)...")
+
+    def one(item_id):
+        data, _, status = api.get(f"/data/wow/item/{item_id}", "static")
+        if data is None:
+            return item_id, None if status == 404 else "retry"
+        return item_id, data.get("sell_price", 0) or 0
+
+    done = 0
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        for item_id, sell in pool.map(one, todo):
+            if sell != "retry":
+                cache[str(item_id)] = sell
+            done += 1
+            if done % 500 == 0:
+                log(f"  {done}/{len(todo)}")
+                save_json("items.json", cache)
+    save_json("items.json", cache)
+    return cache
+
+
+def fetch_recipes(api, refresh):
+    cache = None if refresh else load_json("recipes.json", None)
+    if cache:
+        return cache
+    log("Downloading the recipe list (one time, cached afterwards)...")
+    index, _, _ = api.get("/data/wow/profession/index", "static")
+    recipes = {}
+    jobs = []
+    for prof in (index or {}).get("professions", []):
+        name = prof.get("name")
+        if not name or "test" in name.lower():
+            continue
+        detail, _, _ = api.get(f"/data/wow/profession/{prof['id']}", "static")
+        for tier in (detail or {}).get("skill_tiers", []):
+            tier_data, _, _ = api.get(f"/data/wow/profession/{prof['id']}/skill-tier/{tier['id']}", "static")
+            for cat in (tier_data or {}).get("categories", []):
+                for r in cat.get("recipes", []):
+                    jobs.append((r["id"], r.get("name"), name))
+
+    def one(job):
+        rid, rname, prof = job
+        data, _, _ = api.get(f"/data/wow/recipe/{rid}", "static")
+        if not data:
+            return None
+        crafted = data.get("crafted_item") or data.get("alliance_crafted_item") or data.get("horde_crafted_item")
+        if not crafted:
+            return None  # enchants that apply to gear make no item
+        q = data.get("crafted_quantity") or {}
+        out_qty = q.get("value") or ((q.get("minimum", 1) + q.get("maximum", q.get("minimum", 1))) / 2)
+        reagents = []
+        for rg in data.get("reagents", []):
+            if rg.get("reagent", {}).get("id"):
+                reagents += [rg["reagent"]["id"], rg.get("quantity", 1)]
+        if not reagents:
+            return None
+        return str(rid), {"n": data.get("name") or rname, "p": prof, "o": crafted["id"], "oq": out_qty or 1, "r": reagents}
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        for res in pool.map(one, jobs):
+            if res:
+                recipes[res[0]] = res[1]
+    log(f"  {len(recipes)} craftable recipes")
+    save_json("recipes.json", recipes)
+    return recipes
+
+
+# --------------------------------------------------------------------------- Lua output
+def lua_str(s):
+    return '"' + str(s).replace("\\", "\\\\").replace('"', '\\"').replace("\n", " ") + '"'
+
+
+def lua_num(x):
+    if isinstance(x, float) and x.is_integer():
+        x = int(x)
+    return str(x)
+
+
+def write_lua(path, ruleset, ruleset_name, houses, vendor, recipes, used_items, sales_since=None):
+    lines = ["-- Written by Gilded Sync. Do not edit; it is replaced on every sync.", "GildedSyncData = {"]
+    lines.append(f"  version = 1, time = {int(time.time())}, ruleset = {ruleset}, rulesetName = {lua_str(ruleset_name)},"
+                 + (f" salesSince = {int(sales_since)}," if sales_since else ""))
+    lines.append("  houses = {")
+    for hid, h in sorted(houses.items()):
+        lines.append(f"    [{hid}] = {{ name = {lua_str(h['name'])}, items = {{")
+        for item_id, row in sorted(h["items"].items(), key=lambda kv: int(kv[0])):
+            lines.append(f"      [{item_id}]={{{','.join(lua_num(v) for v in row)}}},")
+        lines.append("    } },")
+    lines.append("  },")
+    lines.append("  vendorSell = {")
+    for item_id in sorted(used_items):
+        sell = vendor.get(str(item_id))
+        if sell:
+            lines.append(f"    [{item_id}]={sell},")
+    lines.append("  },")
+    lines.append("  recipes = {")
+    for rid, r in sorted(recipes.items(), key=lambda kv: int(kv[0])):
+        reag = ",".join(lua_num(v) for v in r["r"])
+        lines.append(f"    [{rid}]={{n={lua_str(r['n'])},p={lua_str(r['p'])},o={r['o']},oq={lua_num(r['oq'])},r={{{reag}}}}},")
+    lines.append("  },")
+    lines.append("}")
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+        f.write("\n".join(lines) + "\n")
+    os.replace(tmp, path)
+
+
+# --------------------------------------------------------------------------- main flow
+def house_index(api, ruleset):
+    data, _, status = api.get(f"/data/wow/ruleset/{ruleset}/auctions/", "dynamic")
+    if not data:
+        sys.exit(f"Could not read the auction house list for ruleset {ruleset} (HTTP {status}). "
+                 "Check region and ruleset_id in config.json, or run with --houses.")
+    return [(h["id"], h.get("name") or f"House {h['id']}") for h in data.get("auctions", [])]
+
+
+def ruleset_name(api, ruleset):
+    data, _, _ = api.get(f"/data/wow/ruleset/{ruleset}", "dynamic")
+    return (data or {}).get("name") or f"Ruleset {ruleset}"
+
+
+def list_houses(api, cfg):
+    data, _, _ = api.get("/data/wow/ruleset/index", "dynamic")
+    print("Rulesets:")
+    for r in (data or {}).get("rulesets", []):
+        print(f"  {r.get('id'):>3}  {r.get('name')}")
+    print(f"\nAuction houses listed under ruleset {cfg['ruleset_id']}:")
+    for hid, name in house_index(api, cfg["ruleset_id"]):
+        payload, _, _ = api.get(f"/data/wow/ruleset/{cfg['ruleset_id']}/auctions/{hid}/commodities", "dynamic")
+        n = len((payload or {}).get("auctions", []))
+        print(f"  {hid:>4}  {name:<30} {n} commodity listings")
+    print("\nTip: leave \"houses\": \"all\". The addon matches your auction house automatically "
+          "after one in-game scan; then you can put just that id in config.json to make syncs faster.")
+
+
+def collect_houses(api, ruleset, wanted="all", use_state=False):
+    """Download every auction house for the ruleset. Returns ({hid: (name, listings)}, changed)."""
+    houses = house_index(api, ruleset)
+    if wanted != "all":
+        wanted_ids = {int(x) for x in wanted}
+        houses = [h for h in houses if h[0] in wanted_ids]
+    state = load_json("state.json", {}) if use_state else {}
+    changed = False
+    raw = {}
+    for hid, name in houses:
+        listings = {}
+        auctions = {}
+        fresh = True
+        any_data = False
+        for suffix in ("", "/commodities"):
+            path = f"/data/wow/ruleset/{ruleset}/auctions/{hid}{suffix}"
+            key = f"{ruleset}:{path}"
+            prev = state.get(key)
+            payload, lm, status = api.get(path, "dynamic", if_modified_since=prev and prev.get("lm"))
+            if status == 304 and prev:
+                for item_id, ls in prev.get("listings", {}).items():
+                    listings.setdefault(int(item_id), []).extend(tuple(x) for x in ls)
+                any_data = any_data or bool(prev.get("listings"))
+                fresh = False
+                continue
+            if payload is None:
+                continue
+            part = {}
+            collect_listings(payload, part, auctions)
+            if use_state:
+                state[key] = {"lm": lm, "listings": {str(k): v for k, v in part.items()}}
+            for item_id, ls in part.items():
+                listings.setdefault(item_id, []).extend(ls)
+            any_data = any_data or bool(part)
+            changed = True
+        if any_data:
+            raw[hid] = (name, listings, auctions if fresh else None)
+        log(f"House {hid} {name}: {sum(len(v) for v in listings.values())} listings, {len(listings)} items")
+    if use_state and changed:
+        save_json("state.json", state)
+    return raw, changed
+
+
+def static_data(api, raw, cfg, refresh_static):
+    all_items = set()
+    for _, (_, listings, _a) in raw.items():
+        all_items.update(listings.keys())
+    recipes = fetch_recipes(api, refresh_static) if cfg.get("fetch_recipes", True) else {}
+    used = set(all_items)
+    for r in recipes.values():
+        used.add(r["o"])
+        used.update(r["r"][0::2])
+    vendor = fetch_vendor_prices(api, sorted(used), refresh_static) if cfg.get("fetch_vendor_prices", True) else {}
+    return recipes, vendor, used
+
+
+def build_feed(api, cfg, out_path, refresh_static=False):
+    """Shared feed for the Gilded desktop app: one gzipped JSON file per region."""
+    import gzip
+    ruleset = cfg["ruleset_id"]
+    raw, _ = collect_houses(api, ruleset)
+    recipes, vendor, used = static_data(api, raw, cfg, refresh_static)
+    feed = {
+        "format": 1,
+        "time": int(time.time()),
+        "region": cfg["region"],
+        "ruleset": ruleset,
+        "rulesetName": ruleset_name(api, ruleset),
+        "houses": {},
+        "vendorSell": {str(i): vendor[str(i)] for i in sorted(used) if vendor.get(str(i))},
+        "recipes": recipes,
+    }
+    since = None
+    for hid, (name, listings, auctions) in raw.items():
+        sales = sales_for(f"{cfg['region']}-{hid}", auctions)
+        since = min(since or sales[2], sales[2])
+        feed["houses"][str(hid)] = {"name": name, "items": {str(k): list(v) for k, v in summarize(listings, vendor, sales[:2]).items()}}
+    feed["salesSince"] = since
+    if not feed["houses"]:
+        sys.exit("No auction data came back from Blizzard; not publishing an empty feed.")
+    os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+    tmp = out_path + ".tmp"
+    with gzip.open(tmp, "wt", encoding="utf-8") as f:
+        json.dump(feed, f, separators=(",", ":"))
+    os.replace(tmp, out_path)
+    log(f"Wrote feed {out_path} ({os.path.getsize(out_path) / 1e6:.1f} MB, {len(feed['houses'])} houses)")
+
+
+def sync_once(api, cfg, refresh_static=False):
+    ruleset = cfg["ruleset_id"]
+    out_dir = os.path.join(cfg["addon_folder"], "Data")
+    if not os.path.isdir(out_dir):
+        sys.exit(f"Can't find the Gilded addon at:\n  {cfg['addon_folder']}\n"
+                 "Install the addon first, then set addon_folder in config.json.")
+    raw, changed = collect_houses(api, ruleset, cfg.get("houses", "all"), use_state=True)
+
+    if not changed and not refresh_static and os.path.exists(os.path.join(out_dir, "SyncData.lua")) \
+            and "GildedSyncData = {" in open(os.path.join(out_dir, "SyncData.lua"), encoding="utf-8").read(200):
+        log("No new data from Blizzard since last sync (they update about once an hour).")
+        return
+    recipes, vendor, used = static_data(api, raw, cfg, refresh_static)
+
+    houses_out, since = {}, None
+    for hid, (name, listings, auctions) in raw.items():
+        sales = sales_for(f"{cfg['region']}-{hid}", auctions)
+        since = min(since or sales[2], sales[2])
+        houses_out[hid] = {"name": name, "items": summarize(listings, vendor, sales[:2])}
+    out_path = os.path.join(out_dir, "SyncData.lua")
+    write_lua(out_path, ruleset, ruleset_name(api, ruleset), houses_out, vendor, recipes, used, since)
+    size = os.path.getsize(out_path) / 1e6
+    log(f"Wrote {out_path} ({size:.1f} MB). Type /reload in game to load it.")
+
+
+def load_config():
+    if not os.path.exists(CONFIG_PATH):
+        with open(CONFIG_PATH, "w", encoding="utf-8") as f:
+            json.dump(DEFAULT_CONFIG, f, indent=2)
+        sys.exit(f"Created {CONFIG_PATH}\nFill in client_id and client_secret (see README), then run again.")
+    with open(CONFIG_PATH, encoding="utf-8") as f:
+        cfg = {**DEFAULT_CONFIG, **json.load(f)}
+    if "PASTE" in cfg["client_id"] or "PASTE" in cfg["client_secret"]:
+        sys.exit("Fill in client_id and client_secret in config.json first (see README).")
+    return cfg
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Gilded Sync for WoW: Forever")
+    ap.add_argument("--loop", action="store_true", help="keep running and sync every interval_minutes")
+    ap.add_argument("--houses", action="store_true", help="list rulesets and auction houses, then exit")
+    ap.add_argument("--refresh-static", action="store_true", help="re-download vendor prices and recipes")
+    ap.add_argument("--feed", metavar="OUT.json.gz", help="write the shared feed for the desktop app (used by GitHub Actions)")
+    args = ap.parse_args()
+    if args.feed:
+        cfg = dict(DEFAULT_CONFIG)
+        if os.path.exists(CONFIG_PATH):
+            with open(CONFIG_PATH, encoding="utf-8") as f:
+                cfg.update(json.load(f))
+        for key, env in (("client_id", "BLIZZARD_CLIENT_ID"), ("client_secret", "BLIZZARD_CLIENT_SECRET"), ("region", "BLIZZARD_REGION")):
+            if os.environ.get(env):
+                cfg[key] = os.environ[env]
+        if "PASTE" in cfg["client_id"] or "PASTE" in cfg["client_secret"]:
+            sys.exit("Set BLIZZARD_CLIENT_ID and BLIZZARD_CLIENT_SECRET.")
+        build_feed(Blizzard(cfg), cfg, args.feed, args.refresh_static)
+        return
+    cfg = load_config()
+    api = Blizzard(cfg)
+    if args.houses:
+        list_houses(api, cfg)
+        return
+    refresh = args.refresh_static
+    while True:
+        try:
+            sync_once(api, cfg, refresh)
+            refresh = False
+        except SystemExit:
+            raise
+        except Exception as e:  # keep the loop alive through network hiccups
+            log(f"Sync failed: {e}")
+        if not args.loop:
+            break
+        mins = max(10, int(cfg.get("interval_minutes", 60)))
+        log(f"Next sync in {mins} minutes. Leave this window open, or close it to stop.")
+        time.sleep(mins * 60)
+
+
+if __name__ == "__main__":
+    main()

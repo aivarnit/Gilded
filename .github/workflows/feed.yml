@@ -1,0 +1,54 @@
+name: price feed
+
+# Every hour: download WoW: Forever auction data from Blizzard with the repo owner's API key
+# (stored as secrets) and publish it as the "feed" release, which the Gilded app downloads.
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: price-feed
+  cancel-in-progress: false
+
+jobs:
+  feed:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        # add "eu" here to publish an EU feed too
+        region: [us]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # vendor prices and recipes are downloaded once and reused between runs
+      - uses: actions/cache@v4
+        with:
+          path: GildedSync/cache
+          key: feed-static-${{ matrix.region }}-${{ github.run_id }}
+          restore-keys: feed-static-${{ matrix.region }}-
+
+      - name: Build feed
+        env:
+          BLIZZARD_CLIENT_ID: ${{ secrets.BLIZZARD_CLIENT_ID }}
+          BLIZZARD_CLIENT_SECRET: ${{ secrets.BLIZZARD_CLIENT_SECRET }}
+          BLIZZARD_REGION: ${{ matrix.region }}
+        run: python GildedSync/gilded_sync.py --feed out/feed-${{ matrix.region }}.json.gz
+
+      - name: Publish to the "feed" release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view feed >/dev/null 2>&1 || gh release create feed --prerelease \
+            --title "Price feed (updated hourly)" \
+            --notes "Auction data for the Gilded app. Updated every hour by the price feed workflow. You don't need to download this by hand."
+          gh release upload feed out/feed-${{ matrix.region }}.json.gz --clobber

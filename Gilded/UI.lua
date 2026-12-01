@@ -1,0 +1,888 @@
+-- Gilded: main window (Flips, Crafting, Shopping, Ledger, Bags, Settings).
+local _, G = ...
+G = G or _G.Gilded
+local UI = { pages = {}, order = {} }
+G.UI = UI
+
+local ROW_H = 18
+local GREEN, RED, GRAY, GOLD = "|cff33ff99", "|cffff5555", "|cff9d9d9d", "|cffe6b422"
+
+local function colorMoney(v)
+  if v == nil then return GRAY .. "?|r" end
+  return (v >= 0 and GREEN or RED) .. G.Money(math.abs(v), true) .. "|r"
+end
+
+local function itemCell(itemID, fallbackName)
+  if not itemID then return fallbackName or "?" end
+  local name = G.ItemName(itemID)
+  if name:find("^item:") and fallbackName then name = fallbackName end
+  return "|T" .. G.ItemIcon(itemID) .. ":14:14:0:0|t " .. name
+end
+UI.itemCell = itemCell
+
+-- ---------------------------------------------------------------- Blizzard look
+-- Forever runs the modern client, so use the same templates and art as the auction house.
+-- Every one is checked first; anything missing falls back to a plain version.
+local function templateExists(t)
+  if not t then return false end
+  if C_XMLUtil and C_XMLUtil.GetTemplateInfo then return C_XMLUtil.GetTemplateInfo(t) ~= nil end
+  return true
+end
+local function pickTemplate(list)
+  for _, t in ipairs(list) do if templateExists(t) then return t end end
+end
+local function hasAtlas(a)
+  return C_Texture and C_Texture.GetAtlasInfo and C_Texture.GetAtlasInfo(a) ~= nil
+end
+local function atlasOr(tex, atlas, r, g, b, a)
+  if hasAtlas(atlas) then tex:SetAtlas(atlas) else tex:SetColorTexture(r, g, b, a) end
+end
+UI.pickTemplate, UI.atlasOr = pickTemplate, atlasOr
+
+-- ---------------------------------------------------------------- generic widgets
+local function Button(parent, text, width, onClick)
+  local b = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
+  b:SetSize(width or 100, 22)
+  b:SetText(text)
+  b:SetScript("OnClick", onClick)
+  return b
+end
+UI.Button = Button
+
+local function Label(parent, text, size)
+  local fs = parent:CreateFontString(nil, "OVERLAY", size == "small" and "GameFontHighlightSmall" or "GameFontHighlight")
+  fs:SetText(text or "")
+  fs:SetJustifyH("LEFT")
+  return fs
+end
+
+-- a button that cycles through options: opts = { {value, label}, ... }
+local function Cycle(parent, width, opts, get, set)
+  local b = Button(parent, "", width)
+  local function refresh()
+    local cur = get()
+    for _, o in ipairs(opts()) do if o[1] == cur then b:SetText(o[2]) return end end
+    b:SetText(tostring(cur))
+  end
+  b:SetScript("OnClick", function(_, mouse)
+    local list, cur = opts(), get()
+    local idx = 1
+    for i, o in ipairs(list) do if o[1] == cur then idx = i end end
+    idx = mouse == "RightButton" and (idx - 2) % #list + 1 or idx % #list + 1
+    set(list[idx][1])
+    refresh()
+  end)
+  b:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+  b.Refresh = refresh
+  refresh()
+  return b
+end
+
+local function Check(parent, text, get, set)
+  local c = CreateFrame("CheckButton", nil, parent, "UICheckButtonTemplate")
+  c:SetSize(24, 24)
+  local l = Label(c, text)
+  l:SetPoint("LEFT", c, "RIGHT", 2, 0)
+  c:SetChecked(get())
+  c:SetScript("OnClick", function(self) set(self:GetChecked() and true or false) end)
+  return c
+end
+
+-- Scrolling, sortable list. columns = { {title, width, text=function(row), sort=function(row), align} }
+local function List(parent, columns, onClick, onEnter)
+  local f = CreateFrame("Frame", nil, parent)
+  f.columns, f.rows, f.data, f.offset = columns, {}, {}, 0
+
+  -- header strip like the AH's column headers
+  local headerBg = f:CreateTexture(nil, "BACKGROUND")
+  headerBg:SetPoint("TOPLEFT", 0, 0)
+  headerBg:SetPoint("RIGHT", f, "RIGHT", 0, 0)
+  headerBg:SetHeight(ROW_H + 2)
+  atlasOr(headerBg, "auctionhouse-ui-header", 0.12, 0.10, 0.07, 0.95)
+  local headerLine = f:CreateTexture(nil, "BORDER")
+  headerLine:SetPoint("TOPLEFT", headerBg, "BOTTOMLEFT", 0, 0)
+  headerLine:SetPoint("TOPRIGHT", headerBg, "BOTTOMRIGHT", 0, 0)
+  headerLine:SetHeight(1)
+  headerLine:SetColorTexture(0.55, 0.43, 0.18, 0.6)
+
+  local x = 4
+  for i, col in ipairs(columns) do
+    local h = CreateFrame("Button", nil, f)
+    h:SetPoint("TOPLEFT", x, 0)
+    h:SetSize(col.width, ROW_H + 2)
+    local hl = h:CreateTexture(nil, "HIGHLIGHT")
+    hl:SetAllPoints(); hl:SetColorTexture(1, 0.82, 0, 0.08)
+    local t = h:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    t:SetAllPoints()
+    t:SetJustifyH(col.align or "LEFT")
+    t:SetText(col.title)
+    col.headerText = t
+    h:SetScript("OnClick", function()
+      if not col.sort then return end
+      if f.sortCol == i then f.sortDesc = not f.sortDesc else f.sortCol, f.sortDesc = i, true end
+      f:Sort(); f:Draw(); f:MarkSort()
+    end)
+    x = x + col.width + 6
+  end
+
+  local pager = f:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+  pager:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -24, 0)
+  f.pager = pager
+
+  -- sort arrow on the active column, like Blizzard's tables
+  function f:MarkSort()
+    for i, col in ipairs(self.columns) do
+      if col.headerText then
+        local arrow = ""
+        if self.sortCol == i then arrow = self.sortDesc and " |TInterface\\Buttons\\Arrow-Down-Up:10:10|t" or " |TInterface\\Buttons\\Arrow-Up-Up:10:10|t" end
+        col.headerText:SetText(col.title .. arrow)
+      end
+    end
+  end
+
+  -- scrollbar (falls back to mouse wheel only)
+  local sbTemplate = pickTemplate({ "UIPanelScrollBarTemplate" })
+  if sbTemplate then
+    local ok, sb = pcall(CreateFrame, "Slider", nil, f, sbTemplate)
+    if ok and sb then
+      sb:SetPoint("TOPRIGHT", f, "TOPRIGHT", -2, -(ROW_H + 18))
+      sb:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -2, 30)
+      sb:SetWidth(16)
+      sb:SetValueStep(1)
+      if sb.SetObeyStepOnDrag then sb:SetObeyStepOnDrag(true) end
+      sb.scrollStep = 3
+      sb:SetScript("OnValueChanged", function(bar, value)
+        if f.settingScroll then return end
+        f.offset = math.floor(value + 0.5)
+        f:Draw()
+      end)
+      f.scrollBar = sb
+    end
+  end
+
+  function f:Layout()
+    local n = math.max(1, math.floor((self:GetHeight() - ROW_H - 22) / ROW_H))
+    for i = #self.rows + 1, n do
+      local r = CreateFrame("Button", nil, self)
+      r:SetHeight(ROW_H)
+      r:SetPoint("TOPLEFT", 0, -ROW_H * i - 3)
+      r:SetPoint("RIGHT", self, "RIGHT", self.scrollBar and -22 or 0, 0)
+      r:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+      local hl = r:CreateTexture(nil, "HIGHLIGHT")
+      hl:SetAllPoints(); atlasOr(hl, "auctionhouse-ui-row-highlight", 1, 0.82, 0, 0.12)
+      local sel = r:CreateTexture(nil, "BACKGROUND", nil, 1)
+      sel:SetAllPoints(); atlasOr(sel, "auctionhouse-ui-row-select", 1, 0.82, 0, 0.22); sel:Hide()
+      r.sel = sel
+      if i % 2 == 0 then
+        local bg = r:CreateTexture(nil, "BACKGROUND")
+        bg:SetAllPoints(); bg:SetColorTexture(1, 1, 1, 0.03)
+      end
+      r.cells = {}
+      local cx = 4
+      for c, col in ipairs(self.columns) do
+        local fs = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        fs:SetPoint("LEFT", cx, 0)
+        fs:SetWidth(col.width)
+        fs:SetJustifyH(col.align or "LEFT")
+        fs:SetWordWrap(false)
+        r.cells[c] = fs
+        cx = cx + col.width + 6
+      end
+      r:SetScript("OnClick", function(btn, mouse)
+        if btn.data then
+          self.selected = btn.data
+          self:Draw()
+          if onClick then onClick(btn.data, mouse) end
+        end
+      end)
+      r:SetScript("OnEnter", function(btn)
+        if not btn.data then return end
+        GameTooltip:SetOwner(btn, "ANCHOR_RIGHT")
+        if onEnter then onEnter(btn.data, GameTooltip)
+        elseif btn.data.itemID then GameTooltip:SetItemByID(btn.data.itemID) end
+        GameTooltip:Show()
+      end)
+      r:SetScript("OnLeave", function() GameTooltip:Hide() end)
+      self.rows[i] = r
+    end
+    for i = n + 1, #self.rows do self.rows[i]:Hide() end
+    self.visible = n
+  end
+
+  function f:Sort()
+    local col = self.columns[self.sortCol or 0]
+    if not col or not col.sort then return end
+    local desc = self.sortDesc
+    table.sort(self.data, function(a, b)
+      local va, vb = col.sort(a), col.sort(b)
+      if va == nil then return false end
+      if vb == nil then return true end
+      if desc then return va > vb else return va < vb end
+    end)
+  end
+
+  function f:SetData(data)
+    self.data = data or {}
+    self:Sort()
+    local maxOff = math.max(0, #self.data - (self.visible or 1))
+    if self.offset > maxOff then self.offset = maxOff end
+    self:Draw()
+  end
+
+  function f:Draw()
+    if not self.visible then self:Layout() end
+    for i = 1, self.visible do
+      local r, d = self.rows[i], self.data[i + self.offset]
+      r.data = d
+      if d then
+        for c, col in ipairs(self.columns) do r.cells[c]:SetText(col.text(d) or "") end
+        r.sel:SetShown(self.selected == d)
+        r:Show()
+      else
+        r:Hide()
+      end
+    end
+    local total = #self.data
+    if total == 0 then self.pager:SetText("nothing to show")
+    else self.pager:SetText(("%d-%d of %d"):format(self.offset + 1, math.min(total, self.offset + self.visible), total)) end
+    local sb = self.scrollBar
+    if sb then
+      local maxOff = math.max(0, total - self.visible)
+      self.settingScroll = true
+      sb:SetMinMaxValues(0, maxOff)
+      sb:SetValue(self.offset)
+      self.settingScroll = false
+      sb:SetShown(maxOff > 0)
+    end
+    if not self.marked then self.marked = true; self:MarkSort() end
+  end
+
+  f:EnableMouseWheel(true)
+  f:SetScript("OnMouseWheel", function(self, delta)
+    local step = IsShiftKeyDown() and self.visible or 3
+    self.offset = math.max(0, math.min(#self.data - self.visible, self.offset - delta * step))
+    self:Draw()
+  end)
+  f:SetScript("OnSizeChanged", function(self) self:Layout(); self:Draw() end)
+  return f
+end
+UI.List = List
+
+-- ---------------------------------------------------------------- main frame
+local ICON = "Interface\\Icons\\INV_Misc_Coin_02"
+local TABS = { { "flips", "Vendor Flips" }, { "craft", "Crafting" }, { "shop", "Shopping" },
+               { "ledger", "Ledger" }, { "bags", "Bags" }, { "settings", "Settings" } }
+
+function UI:Build()
+  if self.frame then return end
+  local frameTemplate = pickTemplate({ "PortraitFrameTemplate", "ButtonFrameTemplate", "BasicFrameTemplateWithInset" })
+  local f = CreateFrame("Frame", "GildedFrame", UIParent, frameTemplate)
+  self.frameTemplate = frameTemplate
+  f:SetSize(800, 560)
+  f:SetPoint("CENTER")
+  f:SetMovable(true)
+  f:EnableMouse(true)
+  f:RegisterForDrag("LeftButton")
+  f:SetScript("OnDragStart", function(fr) if fr:IsMovable() then fr:StartMoving() end end)
+  f:SetScript("OnDragStop", f.StopMovingOrSizing)
+  f:SetFrameStrata("HIGH")
+  f:SetClampedToScreen(true)
+  f:Hide()
+  tinsert(UISpecialFrames, "GildedFrame") -- Escape closes it
+
+  -- title and the round portrait (a gold coin), like every Blizzard window
+  if f.SetTitle then f:SetTitle("Gilded")
+  else
+    local title = f.TitleText or f:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    title:SetText("Gilded")
+    if not f.TitleText then title:SetPoint("TOP", 0, -5) end
+  end
+  local hasPortrait = false
+  if f.SetPortraitToAsset then f:SetPortraitToAsset(ICON); hasPortrait = true
+  elseif f.PortraitContainer and f.PortraitContainer.portrait then
+    if SetPortraitToTexture then SetPortraitToTexture(f.PortraitContainer.portrait, ICON) else f.PortraitContainer.portrait:SetTexture(ICON) end
+    hasPortrait = true
+  elseif f.portrait then
+    if SetPortraitToTexture then SetPortraitToTexture(f.portrait, ICON) else f.portrait:SetTexture(ICON) end
+    hasPortrait = true
+  end
+  if f.Inset then f.Inset:Hide() end -- we place our own inset below the tabs
+
+  -- the close button closes the whole auction house when Gilded is shown inside it
+  if f.CloseButton then
+    f.CloseButton:SetScript("OnClick", function()
+      if G.AHTab and G.AHTab.docked and AuctionHouseFrame then
+        if HideUIPanel then HideUIPanel(AuctionHouseFrame) else AuctionHouseFrame:Hide() end
+      else
+        f:Hide()
+      end
+    end)
+  end
+  self.frame = f
+
+  -- tabs along the top (the AH keeps its own tabs along the bottom)
+  local tabTemplate = pickTemplate({ "PanelTopTabButtonTemplate", "TabButtonTemplate" })
+  self.tabButtons = {}
+  local prev
+  for i, t in ipairs(TABS) do
+    local b
+    if tabTemplate then
+      b = CreateFrame("Button", "GildedFrameTab" .. i, f, tabTemplate)
+      b:SetText(t[2])
+      if PanelTemplates_TabResize then pcall(PanelTemplates_TabResize, b, 0) end
+      b:SetScript("OnClick", function()
+        if PlaySound and SOUNDKIT and SOUNDKIT.IG_CHARACTER_INFO_TAB then PlaySound(SOUNDKIT.IG_CHARACTER_INFO_TAB) end
+        UI:Show(t[1])
+      end)
+    else
+      b = Button(f, t[2], 116, function() UI:Show(t[1]) end)
+    end
+    if prev then b:SetPoint("LEFT", prev, "RIGHT", tabTemplate and 0 or 4, 0)
+    else b:SetPoint("TOPLEFT", f, "TOPLEFT", hasPortrait and 64 or 10, -26) end
+    prev = b
+    self.tabButtons[t[1]] = b
+  end
+  self.tabTemplate = tabTemplate
+
+  -- stone inset behind the content, like the AH's results panel
+  local insetTemplate = pickTemplate({ "InsetFrameTemplate" })
+  local inset = CreateFrame("Frame", nil, f, insetTemplate)
+  inset:SetPoint("TOPLEFT", f, "TOPLEFT", 8, hasPortrait and -62 or -58)
+  inset:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -6, 27)
+  -- the auction house's smooth brown results background instead of the marble inset
+  if inset.Bg then inset.Bg:Hide() end
+  local bg = inset:CreateTexture(nil, "BACKGROUND", nil, 1)
+  bg:SetPoint("TOPLEFT", 3, -3)
+  bg:SetPoint("BOTTOMRIGHT", -3, 3)
+  self.bgTex = bg
+  self.inset = inset
+  self:ApplyBackground()
+  C_Timer.After(0, function() UI:MatchAHBorders() end)
+
+  local content = CreateFrame("Frame", nil, inset)
+  content:SetPoint("TOPLEFT", 8, -8)
+  content:SetPoint("BOTTOMRIGHT", -6, 6)
+  self.content = content
+
+  -- buy bar along the bottom edge
+  local bar = CreateFrame("Frame", nil, f)
+  bar:SetPoint("BOTTOMLEFT", 12, 3)
+  bar:SetPoint("BOTTOMRIGHT", -8, 3)
+  bar:SetHeight(22)
+  local text = Label(bar, "")
+  text:SetPoint("LEFT", 2, 0)
+  text:SetPoint("RIGHT", bar, "RIGHT", -200, 0)
+  local action = Button(bar, "Buy", 90, function() G.Buyer:Action() end)
+  action:SetPoint("RIGHT", -96, 0)
+  local cancel = Button(bar, "Cancel", 90, function() G.Buyer:Cancel() end)
+  cancel:SetPoint("RIGHT", 0, 0)
+  self.buyText, self.buyAction, self.buyCancel = text, action, cancel
+  self:RefreshBuyBar()
+
+  for _, t in ipairs(TABS) do
+    local builder = self.builders[t[1]]
+    local page = CreateFrame("Frame", nil, content)
+    page:SetAllPoints()
+    page:Hide()
+    -- one broken page must never blank the others
+    local ok, err = pcall(builder, page)
+    if not ok then UI:PageError(page, t[1], err) end
+    self.pages[t[1]] = page
+  end
+end
+
+-- Use exactly what the AH's results list uses when the AH has been loaded; otherwise the
+-- AH's background atlases by name; otherwise a matching warm-brown gradient.
+local BG_ATLASES = { "auctionhouse-background-index", "auctionhouse-background-summarylist",
+                     "auctionhouse-background-buy-noncommodities-market" }
+function UI:ApplyBackground()
+  local tex = self.bgTex
+  if not tex then return end
+  local ah = _G.AuctionHouseFrame
+  local list = ah and ah.BrowseResultsFrame and ah.BrowseResultsFrame.ItemList
+  local src = list and (list.Background or list.Bg)
+  if src and src.GetAtlas then
+    local atlas = src:GetAtlas()
+    if atlas then tex:SetAtlas(atlas); self.bgSource = "ah:" .. atlas; return end
+  end
+  if src and src.GetTexture and src:GetTexture() then
+    tex:SetTexture(src:GetTexture())
+    if src.GetTexCoord then tex:SetTexCoord(src:GetTexCoord()) end
+    self.bgSource = "ah:texture"
+    return
+  end
+  for _, atlas in ipairs(BG_ATLASES) do
+    if hasAtlas(atlas) then tex:SetAtlas(atlas); self.bgSource = atlas; return end
+  end
+  tex:SetColorTexture(1, 1, 1, 1)
+  local ok = CreateColor and pcall(tex.SetGradient, tex, "HORIZONTAL", CreateColor(0.13, 0.11, 0.09, 1), CreateColor(0.07, 0.06, 0.05, 1))
+  if not ok then tex:SetColorTexture(0.11, 0.095, 0.08, 1) end
+  self.bgSource = "gradient"
+end
+-- Borders: copy the AH window's frame layout and its results panel's inset layout, so the
+-- edge thickness matches exactly when Gilded sits on top of the AH.
+function UI:MatchAHBorders()
+  local f, ah = self.frame, _G.AuctionHouseFrame
+  if not (f and ah and NineSliceUtil and NineSliceUtil.ApplyLayoutByName) then return end
+  local frameLayout = ah.NineSlice and ah.NineSlice.layoutType
+  if frameLayout and f.NineSlice then
+    local ok = pcall(NineSliceUtil.ApplyLayoutByName, f.NineSlice, frameLayout)
+    if ok then self.borderSource = frameLayout end
+  end
+  local list = ah.BrowseResultsFrame and ah.BrowseResultsFrame.ItemList
+  local insetLayout = list and list.NineSlice and list.NineSlice.layoutType
+  if insetLayout and self.inset and self.inset.NineSlice then
+    pcall(NineSliceUtil.ApplyLayoutByName, self.inset.NineSlice, insetLayout)
+    self.insetSource = insetLayout
+  end
+end
+
+G:On("AUCTION_HOUSE_SHOW", function()
+  C_Timer.After(0.1, function() UI:ApplyBackground(); UI:MatchAHBorders() end)
+end)
+
+function UI:RefreshBuyBar()
+  if not self.frame then return end
+  local B = G.Buyer
+  if B.text then
+    self.buyText:SetText(B.text)
+    self.buyAction:SetShown(B.actionLabel ~= nil)
+    if B.actionLabel then self.buyAction:SetText(B.actionLabel) end
+    self.buyCancel:Show()
+  else
+    local buyable = self.current == "flips" or self.current == "shop"
+    if not buyable then self.buyText:SetText("")
+    else self.buyText:SetText(G.Scanner.ahOpen and (GRAY .. "Click a row to buy it.|r") or (GRAY .. "Open the auction house to buy from these lists.|r")) end
+    self.buyAction:Hide()
+    self.buyCancel:Hide()
+  end
+end
+
+function UI:Show(name)
+  self:Build()
+  self.frame:Show()
+  for n, p in pairs(self.pages) do p:SetShown(n == name) end
+  for n, b in pairs(self.tabButtons) do
+    if self.tabTemplate and PanelTemplates_SelectTab then
+      if n == name then pcall(PanelTemplates_SelectTab, b) else pcall(PanelTemplates_DeselectTab, b) end
+    elseif n == name then b:LockHighlight() else b:UnlockHighlight() end
+  end
+  self.current = name
+  self:Refresh()
+end
+
+function UI:Toggle()
+  self:Build()
+  if self.frame:IsShown() then self.frame:Hide() else self:Show(self.current or "flips") end
+end
+
+function UI:PageError(page, name, err)
+  G:Error("page " .. name, err)
+  if not page.errText then
+    page.errText = page:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    page.errText:SetPoint("CENTER")
+    page.errText:SetWidth(600)
+  end
+  page.errText:SetText(RED .. "This tab hit an error:|r\n" .. tostring(err) .. "\n\n" .. GRAY .. "Please send this text (or /gilded diag) to get it fixed.|r")
+  page.errText:Show()
+end
+
+function UI:Refresh()
+  if not self.frame or not self.frame:IsShown() then return end
+  local p = self.pages[self.current]
+  if p and p.Refresh then
+    local ok, err = pcall(p.Refresh, p)
+    if not ok then self:PageError(p, self.current, err)
+    elseif p.errText then p.errText:Hide() end
+  end
+  self:RefreshBuyBar()
+end
+
+local refreshQueued
+local function queueRefresh()
+  if refreshQueued then return end
+  refreshQueued = true
+  C_Timer.After(0.3, function() refreshQueued = nil; UI:Refresh() end)
+end
+for _, m in ipairs({ "PRICES_UPDATED", "SCAN_STATUS", "ITEMS_LOADED", "RECIPES_UPDATED", "SHOPPING_UPDATED",
+                     "LEDGER_UPDATED", "AH", "MERCHANT" }) do G:Listen(m, queueRefresh) end
+G:Listen("BUYER", function() UI:RefreshBuyBar() end)
+
+-- ---------------------------------------------------------------- pages
+UI.builders = {}
+
+UI.builders.flips = function(page)
+  local scan = Button(page, "Scan now", 100, function() G.Scanner:Start(true) end)
+  scan:SetPoint("TOPLEFT", 0, 0)
+  local status = Label(page, "", "small")
+  status:SetPoint("LEFT", scan, "RIGHT", 10, 0)
+  status:SetPoint("RIGHT", page, "RIGHT", 0, 0)
+  local summary = Label(page, "")
+  summary:SetPoint("TOPLEFT", 0, -28)
+
+  -- r = { itemID, qty, cheapestAH, vendor, profit, src, cost }
+  local function each(r) return r[5] / math.max(r[2], 1) end
+  local function roi(r) return (r[7] and r[7] > 0) and (r[5] / r[7]) or nil end
+  local list = List(page, {
+    { title = "Item", width = 150, text = function(r) return itemCell(r[1]) end, sort = function(r) return select(2, G.ItemName(r[1])) or "" end },
+    { title = "Qty", width = 42, align = "RIGHT", text = function(r) return r[2] end, sort = function(r) return r[2] end },
+    { title = "AH from", width = 84, align = "RIGHT", text = function(r) return G.Money(r[3], true) end, sort = function(r) return r[3] end },
+    { title = "Vendor pays", width = 84, align = "RIGHT", text = function(r) return G.Money(r[4], true) end, sort = function(r) return r[4] end },
+    { title = "Profit each", width = 80, align = "RIGHT", text = function(r) return GREEN .. G.Money(each(r), true) .. "|r" end, sort = each },
+    { title = "Gold needed", width = 92, align = "RIGHT", text = function(r) return G.Money(r[7], true) end, sort = function(r) return r[7] end },
+    { title = "Total profit", width = 86, align = "RIGHT", text = function(r) return GREEN .. G.Money(r[5], true) .. "|r" end, sort = function(r) return r[5] end },
+    { title = "Return", width = 46, align = "RIGHT", text = function(r)
+        local x = roi(r)
+        if not x then return GRAY .. "-|r" end
+        local pct = math.floor(x * 100 + 0.5)
+        return (pct >= 20 and GREEN or (pct >= 5 and "|cffffd100" or GRAY)) .. pct .. "%|r" end, sort = roi },
+    { title = "Sold/day", width = 52, align = "RIGHT", text = function(r) local p = G.Prices:Get(r[1]); return (G.Prices:SalesCell(r[1], p and p.qty)) end,
+      sort = function(r) return select(2, G.Prices:SalesCell(r[1], 0)) end },
+  }, function(r)
+    G.Buyer:Start(r[1], { maxUnit = r[4], reason = "flip" })
+  end, function(r, tt)
+    tt:SetItemByID(r[1])
+    tt:AddLine(" ")
+    tt:AddDoubleLine("Buy " .. r[2] .. " (all listed under vendor price)", G.Money(r[7]), 1, 1, 1, 1, 1, 1)
+    tt:AddDoubleLine("Vendor them for", G.Money(r[4] * r[2]), 1, 1, 1, 1, 1, 1)
+    tt:AddDoubleLine("Profit", GREEN .. G.Money(r[5]) .. "|r  (" .. G.Money(each(r)) .. " each)", 1, 1, 1, 1, 1, 1)
+    if roi(r) then tt:AddDoubleLine("Return on gold spent", math.floor(roi(r) * 100 + 0.5) .. "%", 1, 1, 1, 1, 1, 1) end
+    G.Prices:SalesLines(r[1], nil, function(a, b) tt:AddDoubleLine(a, b, 1, 1, 1, 1, 1, 1) end)
+    tt:AddLine(GRAY .. "You vendor flips, so slow sales don't strand you; fast sales mean others grab them first.|r", 1, 1, 1, true)
+    tt:AddLine(GRAY .. "Click to buy. Prices from " .. (r[6] == "sync" and "the live feed" or "your scan") .. ".|r")
+  end)
+  list:SetPoint("TOPLEFT", 0, -50)
+  list:SetPoint("BOTTOMRIGHT", 0, 0)
+  list.sortCol, list.sortDesc = 5, true
+
+  function page:Refresh()
+    local S = G.Scanner
+    local parts = {}
+    if S.scanning then parts[#parts + 1] = S.status or "Scanning..."
+    else
+      local r = G.db.lastScanResult
+      if r and r.t >= (G.db.lastScan or 0) then
+        parts[#parts + 1] = ("Last scan: %s (%d auctions%s)"):format(G.Ago(r.t), r.auctions or 0, r.note and (", " .. r.note) or "")
+      elseif (G.db.lastScan or 0) > 0 then
+        parts[#parts + 1] = "Last scan started " .. G.Ago(G.db.lastScan) .. " but no data came back"
+      else
+        parts[#parts + 1] = "No scan yet"
+      end
+      if not S:CanScan() then parts[#parts + 1] = ("next in %dm"):format(math.ceil(S:SecondsUntilScan() / 60)) end
+    end
+    local s = _G.GildedSyncData
+    if s and s.time then
+      local h = G.Prices:ActiveHouse()
+      parts[#parts + 1] = "Sync: " .. G.Ago(s.time) .. (h and "" or (RED .. " (house not chosen)|r"))
+    end
+    status:SetText(GRAY .. table.concat(parts, "   ") .. "|r")
+    local flips = S:Flips()
+    local total, need = 0, 0
+    for _, r in ipairs(flips) do total = total + r[5]; need = need + (r[7] or 0) end
+    local note = ""
+    local left = G.LoadingItems()
+    if left > 0 then note = GRAY .. ("  (checking vendor prices: %d items left, list grows as they load)"):format(left) .. "|r" end
+    if left == 0 and not next(S.listings) and not (G.db.cheap and next(G.db.cheap)) and not (_G.GildedSyncData and G.Prices:ActiveHouse()) then
+      note = GRAY .. "  (flips need a scan this session, or Gilded Sync data)|r"
+    end
+    summary:SetText(("%d items below vendor price: spend %s, vendor them for %s profit.%s")
+      :format(#flips, G.Money(need, true), GREEN .. G.Money(total, true) .. "|r", note))
+    list:SetData(flips)
+  end
+end
+
+UI.builders.craft = function(page)
+  local state = { prof = nil, knownOnly = true, crafts = 5 }
+  local profBtn = Cycle(page, 170, function()
+    local o = {}
+    for _, p in ipairs(G.Crafting:Professions()) do o[#o + 1] = { p, p } end
+    if #o == 0 then o[1] = { "none", "Open a profession" } end
+    return o
+  end, function() return state.prof or "none" end, function(v) state.prof = v; page:Refresh() end)
+  profBtn:SetPoint("TOPLEFT", 0, 0)
+
+  local known = Check(page, "Known recipes only", function() return state.knownOnly end, function(v) state.knownOnly = v; page:Refresh() end)
+  known:SetPoint("LEFT", profBtn, "RIGHT", 10, 0)
+
+  local craftsLabel = Label(page, "Crafts:")
+  craftsLabel:SetPoint("LEFT", known, "RIGHT", 140, 0)
+  local box = CreateFrame("EditBox", nil, page, "InputBoxTemplate")
+  box:SetSize(40, 20); box:SetAutoFocus(false); box:SetNumeric(true); box:SetText("5")
+  box:SetPoint("LEFT", craftsLabel, "RIGHT", 8, 0)
+  box:SetScript("OnTextChanged", function(self) state.crafts = tonumber(self:GetText()) or 1 end)
+  box:SetScript("OnEnterPressed", box.ClearFocus)
+
+  local add = Button(page, "Add mats to shopping list", 180, function()
+    if not page.list.selected then G:Print("click a recipe first.") return end
+    G.Crafting:AddToShopping(page.list.selected, state.crafts)
+  end)
+  add:SetPoint("LEFT", box, "RIGHT", 10, 0)
+
+  local hint = Label(page, GRAY .. "Profit = sale price (AH after cut, or vendor) minus cheapest mats. Sold/day: |r|cff33ff99green|r" .. GRAY .. " sells through in a day, |r|cffffd100yellow|r" .. GRAY .. " 1-3 days, |r|cffff5555red|r" .. GRAY .. " slower. Hover for details.|r", "small")
+  hint:SetPoint("TOPLEFT", 0, -28)
+
+  local list = List(page, {
+    { title = "Recipe", width = 186, text = function(r) return itemCell(r.out, r.name) .. (r.known and "" or (GRAY .. " (not learned)|r")) end, sort = function(r) return r.name or "" end },
+    { title = "Mat cost", width = 90, align = "RIGHT", text = function(r) return r.missing and (RED .. "missing price|r") or G.Money(r.cost, true) end, sort = function(r) return r.cost end },
+    { title = "AH (after cut)", width = 95, align = "RIGHT", text = function(r) return r.ahNet and G.Money(r.ahNet, true) or GRAY .. "-|r" end, sort = function(r) return r.ahNet end },
+    { title = "Vendor", width = 80, align = "RIGHT", text = function(r) return r.vendorValue and G.Money(r.vendorValue, true) or GRAY .. "-|r" end, sort = function(r) return r.vendorValue end },
+    { title = "Best profit", width = 95, align = "RIGHT", text = function(r) return r.missing and (GRAY .. "?|r") or colorMoney(r.best) end, sort = function(r) return (not r.missing) and r.best or nil end },
+    { title = "Sell to", width = 50, text = function(r) return r.via or "" end },
+    { title = "Listed", width = 44, align = "RIGHT", text = function(r) local p = G.Prices:Get(r.out); return p and p.qty or GRAY .. "-|r" end,
+      sort = function(r) local p = G.Prices:Get(r.out); return p and p.qty end },
+    { title = "Sold/day", width = 54, align = "RIGHT", text = function(r) local p = G.Prices:Get(r.out); return (G.Prices:SalesCell(r.out, p and p.qty)) end,
+      sort = function(r) return select(2, G.Prices:SalesCell(r.out, 0)) end },
+  }, nil, function(r, tt)
+    tt:AddLine(r.name or "?", 1, 0.82, 0)
+    if r.outQty and r.outQty ~= 1 then tt:AddLine(("Makes about %.1f"):format(r.outQty), 1, 1, 1) end
+    for itemID, qty in pairs(r.reagents) do
+      local unit, src = G.Crafting:ReagentCost(itemID)
+      tt:AddDoubleLine(qty .. "x " .. G.ItemName(itemID), unit and (G.Money(unit * qty) .. GRAY .. " (" .. src .. ")|r") or (RED .. "no price|r"), 1, 1, 1, 1, 1, 1)
+    end
+    if r.ahProfit then tt:AddDoubleLine("Profit selling on AH", colorMoney(r.ahProfit), 1, 1, 1, 1, 1, 1) end
+    if r.vendorProfit then tt:AddDoubleLine("Profit selling to vendor", colorMoney(r.vendorProfit), 1, 1, 1, 1, 1, 1) end
+    tt:AddLine(" ")
+    local p = G.Prices:Get(r.out)
+    G.Prices:SalesLines(r.out, p and p.qty, function(a, b) tt:AddDoubleLine(a, b, 1, 1, 1, 1, 1, 1) end)
+  end)
+  list:SetPoint("TOPLEFT", 0, -46)
+  list:SetPoint("BOTTOMRIGHT", 0, 0)
+  list.sortCol, list.sortDesc = 5, true
+  page.list = list
+
+  local empty = page:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+  empty:SetPoint("CENTER", 0, 20)
+  empty:SetWidth(520)
+  empty:SetText("|cffe6b422No recipes yet.|r\n\nOpen each of your professions once (from your spellbook or the professions button) and Gilded learns your recipes.\n\n" .. GRAY .. "Still empty after opening one? Type /gilded diag and send the output.|r")
+  empty:Hide()
+
+  function page:Refresh()
+    empty:SetShown(#G.Crafting:Professions() == 0)
+    if not state.prof or state.prof == "none" then
+      local profs = G.Crafting:Professions()
+      state.prof = profs[1]
+    end
+    profBtn.Refresh()
+    if not state.prof then list:SetData({}) return end
+    local data = G.Crafting:Ranked(state.prof, state.knownOnly)
+    list:SetData(data)
+  end
+end
+
+UI.builders.shop = function(page)
+  local clear = Button(page, "Clear list", 100, function() G.Crafting:ClearShopping() end)
+  clear:SetPoint("TOPLEFT", 0, 0)
+  local done = Button(page, "Remove finished", 130, function()
+    for id, want in pairs(G.db.shopping) do if G.CountOwned(id) >= want then G.db.shopping[id] = nil end end
+    G:Fire("SHOPPING_UPDATED")
+  end)
+  done:SetPoint("LEFT", clear, "RIGHT", 6, 0)
+  local vend = Button(page, "Buy vendor mats here", 160, function() G.Vendor:BuyShoppingList() end)
+  vend:SetPoint("LEFT", done, "RIGHT", 6, 0)
+  local summary = Label(page, "")
+  summary:SetPoint("TOPLEFT", 0, -28)
+
+  local list = List(page, {
+    { title = "Item", width = 240, text = function(r) return itemCell(r.itemID) end, sort = function(r) return select(2, G.ItemName(r.itemID)) or "" end },
+    { title = "Need", width = 50, align = "RIGHT", text = function(r) return r.need == 0 and (GREEN .. "done|r") or r.need end, sort = function(r) return r.need end },
+    { title = "Have", width = 50, align = "RIGHT", text = function(r) return r.have end, sort = function(r) return r.have end },
+    { title = "Each", width = 90, align = "RIGHT", text = function(r) return G.Money(r.unit, true) end, sort = function(r) return r.unit end },
+    { title = "Total", width = 100, align = "RIGHT", text = function(r) return G.Money(r.total, true) end, sort = function(r) return r.total end },
+    { title = "Buy from", width = 70, text = function(r) return r.src == "vendor" and GOLD .. "Vendor|r" or (r.src == "ah" and "AH" or GRAY .. "?|r") end },
+  }, function(r, mouse)
+    if mouse == "RightButton" then G.db.shopping[r.itemID] = nil; G:Fire("SHOPPING_UPDATED") return end
+    if r.need <= 0 then return end
+    if r.src == "vendor" then G:Print("cheapest at a vendor: open one and click \"Buy vendor mats here\".") return end
+    local cap = r.unit and math.floor(r.unit * (1 + (G.settings.buyTolerance or 0.1))) + 1 or nil
+    G.Buyer:Start(r.itemID, { maxUnit = cap, qty = r.need, reason = "shop" })
+  end)
+  list:SetPoint("TOPLEFT", 0, -50)
+  list:SetPoint("BOTTOMRIGHT", 0, 0)
+
+  function page:Refresh()
+    vend:SetEnabled(G.Vendor:IsMerchantOpen())
+    local rows = G.Crafting:ShoppingRows()
+    local total = 0
+    for _, r in ipairs(rows) do total = total + (r.total or 0) end
+    summary:SetText(("%d items, about %s still to buy.  %sLeft-click: buy on AH. Right-click: remove.|r")
+      :format(#rows, G.Money(total), GRAY))
+    list:SetData(rows)
+  end
+end
+
+UI.builders.ledger = function(page)
+  local state = { filter = "all", view = "tx", mine = false }
+  local filter = Cycle(page, 110, function() return { { "all", "All sources" }, { "ah", "Auction house" }, { "vendor", "Vendor" } } end,
+    function() return state.filter end, function(v) state.filter = v; page:Refresh() end)
+  filter:SetPoint("TOPLEFT", 0, 0)
+  local view = Cycle(page, 120, function() return { { "tx", "Transactions" }, { "item", "Profit by item" } } end,
+    function() return state.view end, function(v) state.view = v; page:Refresh() end)
+  view:SetPoint("LEFT", filter, "RIGHT", 6, 0)
+  local mine = Check(page, "This character only", function() return state.mine end, function(v) state.mine = v; page:Refresh() end)
+  mine:SetPoint("LEFT", view, "RIGHT", 8, 0)
+  local export = Button(page, "Export CSV", 100, function() UI:ShowExport(G.Ledger:CSV()) end)
+  export:SetPoint("TOPRIGHT", 0, 0)
+
+  local sums = {}
+  local periods = { { "Today", function() return time() - (time() % 86400) end }, { "7 days", function() return time() - 7 * 86400 end },
+                    { "30 days", function() return time() - 30 * 86400 end }, { "All time", function() return nil end } }
+  for i, p in ipairs(periods) do
+    local l = Label(page, "", "small")
+    l:SetPoint("TOPLEFT", (i - 1) * 190, -28)
+    l:SetWidth(186)
+    sums[i] = l
+  end
+
+  local txCols = {
+    { title = "When", width = 100, text = function(e) return date("%b %d %H:%M", e.t) end, sort = function(e) return e.t end },
+    { title = "Type", width = 80, text = function(e) return G.Ledger.KIND_LABEL[e.kind] or e.kind end, sort = function(e) return e.kind end },
+    { title = "Item", width = 240, text = function(e) return itemCell(e.item, e.name) end, sort = function(e) return e.name or "" end },
+    { title = "Qty", width = 40, align = "RIGHT", text = function(e) return e.qty end, sort = function(e) return e.qty end },
+    { title = "Amount", width = 100, align = "RIGHT", text = function(e) return colorMoney(G.Ledger.INCOME[e.kind] and e.amount or -e.amount) end, sort = function(e) return G.Ledger.INCOME[e.kind] and e.amount or -e.amount end },
+    { title = "Character", width = 110, text = function(e) return GRAY .. (e.char or ""):gsub("%-.*", "") .. "|r" end, sort = function(e) return e.char or "" end },
+  }
+  local itemCols = {
+    { title = "Item", width = 240, text = function(r) return itemCell(r.item, r.name) end, sort = function(r) return r.name or "" end },
+    { title = "Sold", width = 110, align = "RIGHT", text = function(r) return G.Money(r.sold, true) .. GRAY .. " (" .. r.soldQty .. ")|r" end, sort = function(r) return r.sold end },
+    { title = "Bought", width = 110, align = "RIGHT", text = function(r) return G.Money(r.bought, true) .. GRAY .. " (" .. r.boughtQty .. ")|r" end, sort = function(r) return r.bought end },
+    { title = "Profit", width = 110, align = "RIGHT", text = function(r) return colorMoney(r.profit) end, sort = function(r) return r.profit end },
+  }
+  local txList = List(page, txCols)
+  txList:SetPoint("TOPLEFT", 0, -64); txList:SetPoint("BOTTOMRIGHT", 0, 0)
+  txList.sortCol, txList.sortDesc = 1, true
+  local itemList = List(page, itemCols)
+  itemList:SetPoint("TOPLEFT", 0, -64); itemList:SetPoint("BOTTOMRIGHT", 0, 0)
+  itemList.sortCol, itemList.sortDesc = 4, true
+
+  function page:Refresh()
+    for i, p in ipairs(periods) do
+      local inc, spent, net = G.Ledger:Totals(p[2](), state.filter, state.mine)
+      sums[i]:SetText(GOLD .. p[1] .. "|r\n" .. GREEN .. "+" .. G.Money(inc, true) .. "|r  " .. RED .. "-" .. G.Money(spent, true) .. "|r\n= " .. colorMoney(net))
+    end
+    txList:SetShown(state.view == "tx")
+    itemList:SetShown(state.view == "item")
+    if state.view == "tx" then
+      txList:SetData(G.Ledger:Entries(state.filter, nil, state.mine))
+    else
+      local rows = G.Ledger:ByItem(nil)
+      itemList:SetData(rows)
+    end
+  end
+end
+
+UI.builders.bags = function(page)
+  local summary = Label(page, "")
+  summary:SetPoint("TOPLEFT", 0, 0)
+  local list = List(page, {
+    { title = "Item", width = 250, text = function(r) return itemCell(r.itemID) .. (r.bound and GRAY .. " (soulbound)|r" or "") end, sort = function(r) return select(2, G.ItemName(r.itemID)) or "" end },
+    { title = "Count", width = 50, align = "RIGHT", text = function(r) return r.count end, sort = function(r) return r.count end },
+    { title = "AH each", width = 90, align = "RIGHT", text = function(r) return r.ahUnit and G.Money(r.ahUnit, true) or GRAY .. "-|r" end, sort = function(r) return r.ahUnit end },
+    { title = "AH total", width = 100, align = "RIGHT", text = function(r) return r.ahTotal and G.Money(r.ahTotal, true) or GRAY .. "-|r" end, sort = function(r) return r.ahTotal end },
+    { title = "Vendor total", width = 100, align = "RIGHT", text = function(r) return G.Money(r.vendorTotal, true) end, sort = function(r) return r.vendorTotal end },
+    { title = "Sell to", width = 60, text = function(r)
+        local ahNet = r.ahTotal and r.ahTotal * (1 - (G.settings.ahCut or 0.05)) or 0
+        if ahNet == 0 and r.vendorTotal == 0 then return GRAY .. "-|r" end
+        return ahNet > r.vendorTotal and "AH" or GOLD .. "Vendor|r" end },
+  })
+  list:SetPoint("TOPLEFT", 0, -40)
+  list:SetPoint("BOTTOMRIGHT", 0, 0)
+  list.sortCol, list.sortDesc = 4, true
+
+  function page:Refresh()
+    local rows, ah, vendor, best = G.Tooltip:BagValue()
+    summary:SetText(("Bags worth %s on the AH, %s to a vendor.\nSelling each item where it pays most (after AH cut): %s")
+      :format(G.Money(ah), G.Money(vendor), GREEN .. G.Money(best, true) .. "|r"))
+    list:SetData(rows)
+  end
+end
+G:On("BAG_UPDATE_DELAYED", function() if UI.current == "bags" then queueRefresh() end end)
+
+UI.builders.settings = function(page)
+  local S = G.settings
+  local y = 0
+  local function row(label, widget)
+    local l = Label(page, label)
+    l:SetPoint("TOPLEFT", 0, y - 4)
+    widget:SetPoint("TOPLEFT", 220, y)
+    y = y - 30
+    return widget
+  end
+
+  local house = row("Auction house for sync data", Cycle(page, 300, function()
+    local o = { { "auto", "Auto" .. (S.matchedHouse and (" (matched " .. G.Prices:HouseName(S.matchedHouse) .. ")") or " (scan once to match)") } }
+    for _, id in ipairs(G.Prices:HouseIDs()) do o[#o + 1] = { id, G.Prices:HouseName(id) } end
+    return o
+  end, function() return S.house end, function(v) S.house = v; G:Fire("PRICES_UPDATED") end))
+
+  row("Prefer prices from", Cycle(page, 300, function()
+    return { { "auto", "Whichever is newer" }, { "scan", "My in-game scans" }, { "sync", "Gilded Sync (live)" } }
+  end, function() return S.source end, function(v) S.source = v; G:Fire("PRICES_UPDATED") end))
+
+  row("Value items by", Cycle(page, 300, function()
+    return { { "min", "Lowest current buyout" }, { "market", "Market value (cheapest 25%)" } }
+  end, function() return S.valueBy end, function(v) S.valueBy = v; G:Fire("PRICES_UPDATED") end))
+
+  row("AH cut", Cycle(page, 300, function()
+    return { { 0.05, "5% (Alliance / Horde AH)" }, { 0.15, "15% (neutral / Blackwater AH)" } }
+  end, function() return S.ahCut end, function(v) S.ahCut = v; G:Fire("PRICES_UPDATED") end))
+
+  row("Shopping list: pay up to", Cycle(page, 300, function()
+    return { { 0, "Current price only" }, { 0.05, "+5% over current price" }, { 0.10, "+10% over current price" }, { 0.25, "+25% over current price" } }
+  end, function() return S.buyTolerance end, function(v) S.buyTolerance = v end))
+
+  row("Hide flips worth less than", Cycle(page, 300, function()
+    return { { 1, "Show all" }, { 100, "1 silver" }, { 1000, "10 silver" }, { 5000, "50 silver" }, { 10000, "1 gold" } }
+  end, function() return S.minFlipProfit end, function(v) S.minFlipProfit = v; G:Fire("PRICES_UPDATED") end))
+
+  local auto = Check(page, "Full scan automatically when I open the auction house (max once per 15 min)", function() return S.autoScan end, function(v) S.autoScan = v end)
+  auto:SetPoint("TOPLEFT", 0, y); y = y - 28
+  local tips = Check(page, "Show prices on item tooltips and bag value on the backpack", function() return S.tooltip end, function(v) S.tooltip = v end)
+  tips:SetPoint("TOPLEFT", 0, y); y = y - 40
+
+  local info = Label(page, "", "small")
+  info:SetPoint("TOPLEFT", 0, y)
+  info:SetPoint("RIGHT", page, "RIGHT", 0, 0)
+  info:SetJustifyV("TOP")
+
+  function page:Refresh()
+    house.Refresh()
+    local s = _G.GildedSyncData
+    local lines = {}
+    if s and s.time then
+      lines[#lines + 1] = GOLD .. "Live prices:|r data from " .. G.Ago(s.time) .. " (" .. #G.Prices:HouseIDs() .. " auction houses, " .. (s.rulesetName or ("ruleset " .. tostring(s.ruleset))) .. ")."
+      lines[#lines + 1] = "The Gilded app keeps them fresh; type /reload to load newer prices."
+    else
+      lines[#lines + 1] = GOLD .. "Live prices:|r not set up. Prices come from your in-game scans. Run the Gilded app (Gilded.exe) for hourly prices without scanning."
+    end
+    local n = 0
+    for _ in pairs(G.db.prices) do n = n + 1 end
+    lines[#lines + 1] = ("In-game scan data: %d items, last scan %s."):format(n, G.Ago(G.db.lastScan))
+    local r = 0
+    for _ in pairs(G.db.recipes) do r = r + 1 end
+    lines[#lines + 1] = ("Recipes learned from your profession windows: %d. Ledger entries: %d."):format(r, #G.db.ledger)
+    info:SetText(table.concat(lines, "\n"))
+  end
+end
+
+-- ---------------------------------------------------------------- CSV export popup
+function UI:ShowExport(text)
+  if not self.export then
+    local f = CreateFrame("Frame", "GildedExport", UIParent, "BasicFrameTemplateWithInset")
+    f:SetSize(600, 400); f:SetPoint("CENTER"); f:SetFrameStrata("DIALOG")
+    tinsert(UISpecialFrames, "GildedExport")
+    local sf = CreateFrame("ScrollFrame", nil, f, "UIPanelScrollFrameTemplate")
+    sf:SetPoint("TOPLEFT", 12, -30); sf:SetPoint("BOTTOMRIGHT", -30, 12)
+    local eb = CreateFrame("EditBox", nil, sf)
+    eb:SetMultiLine(true); eb:SetFontObject(ChatFontNormal); eb:SetWidth(540); eb:SetAutoFocus(true)
+    eb:SetScript("OnEscapePressed", function() f:Hide() end)
+    sf:SetScrollChild(eb)
+    local t = f.TitleText or f:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    t:SetText("Ledger CSV: Ctrl+A, Ctrl+C, paste into a spreadsheet")
+    if not f.TitleText then t:SetPoint("TOP", 0, -5) end
+    f.eb = eb
+    self.export = f
+  end
+  self.export.eb:SetText(text)
+  self.export.eb:HighlightText()
+  self.export:Show()
+end

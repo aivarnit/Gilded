@@ -1,0 +1,8 @@
+# your Blizzard API secret lives here
+GildedSync/config.json
+GildedSync/cache/
+__pycache__/
+*.pyc
+dist/
+.DS_Store
+Thumbs.db

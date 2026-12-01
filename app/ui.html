@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Gilded</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root {
+    --bg: #15120e; --panel: #1f1a14; --line: #3a3024; --text: #ece3d2; --muted: #9c8f7a;
+    --gold: #e6b422; --gold-dim: #a8841c; --green: #4fd18b; --red: #ff6b5e;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--text);
+    font: 14px/1.45 "Segoe UI", system-ui, sans-serif; }
+  body { padding: 18px 20px 14px; user-select: none; }
+  header { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; }
+  .coin { width: 34px; height: 34px; border-radius: 50%;
+    background: radial-gradient(circle at 35% 30%, #fff3b0, var(--gold) 45%, #7a5a10);
+    box-shadow: 0 0 0 2px #5a430c inset, 0 2px 6px #000a; }
+  h1 { font-size: 20px; margin: 0; letter-spacing: .5px; color: var(--gold); font-weight: 600; }
+  .pill { margin-left: auto; padding: 3px 10px; border-radius: 99px; font-size: 12px;
+    border: 1px solid var(--line); color: var(--muted); }
+  .pill.ok { color: var(--green); border-color: #2c5a40; }
+  .pill.bad { color: var(--red); border-color: #6a2c27; }
+  .pill.busy { color: var(--gold); border-color: var(--gold-dim); }
+  .banner { background: #2a2210; border: 1px solid var(--gold-dim); border-radius: 8px;
+    padding: 8px 12px; margin-bottom: 12px; display: none; }
+  .banner a { color: var(--gold); cursor: pointer; text-decoration: underline; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+    padding: 14px 16px; margin-bottom: 12px; }
+  .card h2 { margin: 0 0 10px; font-size: 13px; text-transform: uppercase; letter-spacing: 1px;
+    color: var(--muted); font-weight: 600; }
+  .big { font-size: 22px; font-weight: 600; }
+  .muted { color: var(--muted); }
+  .err { color: var(--red); }
+  .okc { color: var(--green); }
+  .row { display: flex; align-items: center; gap: 10px; margin: 8px 0; flex-wrap: wrap; }
+  .row label { width: 150px; color: var(--muted); }
+  .grow { flex: 1; min-width: 200px; }
+  button { background: linear-gradient(#8f1d14, #5c0f0a); color: #ffd36b; border: 1px solid #b8862a;
+    border-radius: 6px; padding: 7px 14px; font: inherit; font-weight: 600; cursor: pointer; }
+  button:hover { filter: brightness(1.15); }
+  button:disabled { filter: grayscale(1) brightness(.7); cursor: default; }
+  button.ghost { background: transparent; color: var(--text); border-color: var(--line); font-weight: 400; }
+  input[type=text], select { background: #110e0b; color: var(--text); border: 1px solid var(--line);
+    border-radius: 6px; padding: 6px 9px; font: inherit; }
+  input[type=text] { width: 100%; }
+  .switch { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+  .switch input { accent-color: var(--gold); width: 16px; height: 16px; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .msg { min-height: 20px; margin-top: 6px; }
+  footer { color: var(--muted); font-size: 12px; display: flex; justify-content: space-between; margin-top: 4px; }
+  footer a { color: var(--muted); cursor: pointer; }
+</style>
+</head>
+<body>
+<header>
+  <div class="coin"></div>
+  <h1>Gilded</h1>
+  <span id="pill" class="pill">loading</span>
+</header>
+
+<div id="update" class="banner">A new version of the Gilded app is out: <b id="updVer"></b>. <a id="updLink">Download it</a></div>
+
+<div class="grid">
+  <div class="card">
+    <h2>Prices</h2>
+    <div class="big" id="feedAge">-</div>
+    <div class="muted" id="feedDetail">&nbsp;</div>
+    <div class="msg" id="syncMsg"></div>
+    <div class="row">
+      <button id="btnSync">Sync now</button>
+      <button class="ghost" id="btnFolder">Open AddOns folder</button>
+    </div>
+  </div>
+  <div class="card">
+    <h2>Addon</h2>
+    <div class="big" id="addonState">-</div>
+    <div class="muted" id="addonDetail">&nbsp;</div>
+    <div class="msg" id="addonMsg"></div>
+    <div class="row"><button id="btnInstall">Install addon</button></div>
+  </div>
+</div>
+
+<div class="card">
+  <h2>Settings</h2>
+  <div class="row">
+    <label>WoW folder</label>
+    <div class="grow"><input type="text" id="wowPath" placeholder="e.g. G:\World of Warcraft" spellcheck="false"></div>
+    <button class="ghost" id="btnDetect">Find it</button>
+    <button class="ghost" id="btnSavePath">Save</button>
+  </div>
+  <div class="row muted" id="pathMsg" style="margin-left:160px"></div>
+  <div class="row">
+    <label>Region</label>
+    <select id="region"><option value="us">Americas &amp; Oceania (US)</option><option value="eu">Europe (EU)</option></select>
+  </div>
+  <div class="row">
+    <label>Auction houses</label>
+    <select id="house" class="grow"></select>
+  </div>
+  <div class="row">
+    <label>Check for new prices</label>
+    <select id="interval">
+      <option value="5">every 5 minutes</option><option value="15">every 15 minutes</option>
+      <option value="30">every 30 minutes</option><option value="60">every hour</option>
+    </select>
+  </div>
+  <div class="row">
+    <label></label>
+    <label class="switch" style="width:auto"><input type="checkbox" id="autoAddon"> Keep the addon updated automatically</label>
+  </div>
+  <div class="row" id="autostartRow">
+    <label></label>
+    <label class="switch" style="width:auto"><input type="checkbox" id="autostart"> Start Gilded with Windows (in the tray)</label>
+  </div>
+</div>
+
+<footer>
+  <span id="ver"></span>
+  <span>Prices from Blizzard's official API, updated hourly. Closing this window keeps Gilded in the tray.</span>
+</footer>
+
+<script>
+const $ = id => document.getElementById(id);
+const tokenParam = new URLSearchParams(location.search).get("t") || "";
+let status = null, editingPath = false;
+
+async function api(path, body) {
+  const opts = { method: body === undefined && path === "/api/status" ? "GET" : "POST",
+    headers: { "X-Gilded-Token": tokenParam } };
+  if (body !== undefined) { opts.headers["Content-Type"] = "application/json"; opts.body = JSON.stringify(body); }
+  const r = await fetch(path, opts);
+  const j = await r.json().catch(() => ({ ok: false, error: "HTTP " + r.status }));
+  return j;
+}
+
+function ago(t, now) {
+  if (!t) return "never";
+  const d = Math.max(0, now - t);
+  if (d < 60) return "just now";
+  if (d < 3600) return Math.floor(d / 60) + " min ago";
+  if (d < 172800) return Math.floor(d / 3600) + " h ago";
+  return Math.floor(d / 86400) + " days ago";
+}
+
+function render(st) {
+  status = st;
+  const pill = $("pill");
+  if (st.syncing) { pill.className = "pill busy"; pill.textContent = "syncing..."; }
+  else if (st.lastError) { pill.className = "pill bad"; pill.textContent = "needs attention"; }
+  else if (st.feedTime) { pill.className = "pill ok"; pill.textContent = "up to date"; }
+  else { pill.className = "pill"; pill.textContent = "waiting"; }
+
+  $("feedAge").textContent = st.feedTime ? "Prices from " + ago(st.feedTime, st.now) : "No prices yet";
+  const nh = (st.houses || []).length;
+  $("feedDetail").textContent = st.lastCheck
+    ? `Last checked ${ago(st.lastCheck, st.now)}` + (nh ? ` · ${nh} auction houses` : "")
+    : "Checking for prices...";
+  const m = $("syncMsg");
+  if (st.lastError) { m.className = "msg err"; m.textContent = st.lastError; }
+  else { m.className = "msg okc"; m.textContent = st.lastResult || ""; }
+  $("btnSync").disabled = st.syncing || !st.wowOk;
+  $("btnFolder").disabled = !st.wowOk;
+
+  if (!st.wowOk) { $("addonState").textContent = "WoW folder not set"; $("addonDetail").textContent = "Pick it in Settings below."; }
+  else if (!st.addonInstalled) { $("addonState").textContent = "Not installed"; $("addonDetail").textContent = "Click Install addon, then restart WoW."; }
+  else {
+    $("addonState").textContent = "Installed · v" + st.addonInstalled;
+    $("addonDetail").textContent = st.addonInstalled === st.addonBundled ? "Up to date."
+      : "This app includes v" + st.addonBundled + ".";
+  }
+  $("btnInstall").textContent = st.addonInstalled ? (st.addonInstalled === st.addonBundled ? "Reinstall addon" : "Update addon") : "Install addon";
+  $("btnInstall").disabled = !st.wowOk;
+
+  if (!editingPath) $("wowPath").value = st.wowPath || "";
+  $("region").value = st.region;
+  $("interval").value = String(st.intervalMinutes);
+  if (![...$("interval").options].some(o => o.value === String(st.intervalMinutes))) {
+    $("interval").add(new Option("every " + st.intervalMinutes + " minutes", st.intervalMinutes)); $("interval").value = String(st.intervalMinutes);
+  }
+  $("autoAddon").checked = st.autoUpdateAddon;
+  $("autostart").checked = st.startWithWindows;
+  $("autostartRow").style.display = st.canAutostart ? "" : "none";
+
+  const sel = $("house"), cur = st.house;
+  const opts = [["all", "All (Gilded picks yours after your first in-game scan)"]]
+    .concat((st.houses || []).map(h => [h.id, `${h.name} (#${h.id}) · ${h.items.toLocaleString()} items`]));
+  if (sel.options.length !== opts.length || sel.dataset.sig !== JSON.stringify(opts)) {
+    sel.innerHTML = ""; opts.forEach(([v, t]) => sel.add(new Option(t, v))); sel.dataset.sig = JSON.stringify(opts);
+  }
+  sel.value = opts.some(o => o[0] === cur) ? cur : "all";
+
+  $("ver").textContent = "Gilded app " + st.version;
+  if (st.updateAvailable) { $("update").style.display = "block"; $("updVer").textContent = st.updateAvailable; }
+}
+
+async function refresh() { try { render(await api("/api/status")); } catch (e) {} }
+async function act(path, body, msgEl) {
+  const j = await api(path, body);
+  if (j.status) render(j.status);
+  if (msgEl) { msgEl.className = "msg " + (j.ok ? "okc" : "err"); msgEl.textContent = j.ok ? "" : j.error; }
+  return j;
+}
+
+$("btnSync").onclick = async () => { $("btnSync").disabled = true; await act("/api/sync?force=1", {}); };
+$("btnFolder").onclick = () => act("/api/open-addons", {});
+$("btnInstall").onclick = async () => {
+  const j = await act("/api/install", {}, $("addonMsg"));
+  if (j.ok) { $("addonMsg").className = "msg okc"; $("addonMsg").textContent = "Installed. Restart WoW to load it (or /reload if it was already running)."; }
+};
+$("wowPath").oninput = () => { editingPath = true; };
+$("btnSavePath").onclick = async () => {
+  const j = await act("/api/settings", { wowPath: $("wowPath").value }, $("pathMsg"));
+  if (j.ok) { editingPath = false; $("pathMsg").className = "row okc"; $("pathMsg").textContent = "Saved."; }
+};
+$("btnDetect").onclick = async () => {
+  $("pathMsg").className = "row muted"; $("pathMsg").textContent = "Looking...";
+  const j = await api("/api/detect", {});
+  if (j.found && j.found.length) {
+    $("wowPath").value = j.found[0]; editingPath = true;
+    $("pathMsg").textContent = (j.found.length > 1 ? "Found " + j.found.join(", ") + ". " : "Found it. ") + "Click Save.";
+  } else { $("pathMsg").textContent = "Couldn't find WoW: Forever automatically. Paste the folder path (the one that contains _forever_)."; }
+};
+$("region").onchange = e => act("/api/settings", { region: e.target.value });
+$("house").onchange = e => act("/api/settings", { house: e.target.value });
+$("interval").onchange = e => act("/api/settings", { intervalMinutes: +e.target.value });
+$("autoAddon").onchange = e => act("/api/settings", { autoUpdateAddon: e.target.checked });
+$("autostart").onchange = e => act("/api/settings", { startWithWindows: e.target.checked }, $("syncMsg"));
+$("updLink").onclick = () => status && status.updateUrl && api("/api/open-url?u=" + encodeURIComponent(status.updateUrl), {});
+
+refresh();
+setInterval(refresh, 2000);
+</script>
+</body>
+</html>

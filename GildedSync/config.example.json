@@ -1,0 +1,12 @@
+{
+  "client_id": "PASTE_YOUR_CLIENT_ID_HERE",
+  "client_secret": "PASTE_YOUR_CLIENT_SECRET_HERE",
+  "region": "us",
+  "locale": "en_US",
+  "ruleset_id": 2,
+  "houses": "all",
+  "addon_folder": "C:\\Program Files (x86)\\World of Warcraft\\_forever_\\Interface\\AddOns\\Gilded",
+  "interval_minutes": 60,
+  "fetch_vendor_prices": true,
+  "fetch_recipes": true
+}

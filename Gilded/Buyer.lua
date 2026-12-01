@@ -1,0 +1,145 @@
+-- Gilded: buy engine. Searches one item, works out what is worth buying under a price cap,
+-- then buys only when you click (Blizzard requires a click for every purchase).
+local _, G = ...
+G = G or _G.Gilded
+local B = {}
+G.Buyer = B
+
+-- state: idle | searching | ready | pricing | confirm | done
+B.state = "idle"
+
+local function sorts()
+  local order = Enum and Enum.AuctionHouseSortOrder and Enum.AuctionHouseSortOrder.Price or 0
+  return { { sortOrder = order, reverseSort = false } }
+end
+
+local function setStatus(text, actionLabel)
+  B.text, B.actionLabel = text, actionLabel
+  G:Fire("BUYER")
+end
+
+-- opts = { maxUnit = copper (buy only strictly below this), qty = max units or nil for all, reason = "flip"|"shop" }
+function B:Start(itemID, opts)
+  if not G.Scanner.ahOpen then setStatus("Open the auction house to buy.") return end
+  self.itemID, self.opts = itemID, opts or {}
+  self.state = "searching"
+  self.commodity, self.pick, self.itemKey = nil, nil, nil
+  setStatus("Searching " .. G.ItemName(itemID) .. "...")
+  local key = C_AuctionHouse.MakeItemKey(itemID)
+  self.itemKey = key
+  C_AuctionHouse.SendSearchQuery(key, sorts(), true)
+  C_Timer.After(8, function()
+    if B.state == "searching" and B.itemID == itemID then
+      setStatus("No results for " .. G.ItemName(itemID) .. ". It may have sold, or needs a search in the normal AH window.")
+      B.state = "idle"
+    end
+  end)
+end
+
+function B:Cancel()
+  if (self.state == "confirm" or self.state == "pricing") and self.commodity and C_AuctionHouse.CancelCommoditiesPurchase then
+    C_AuctionHouse.CancelCommoditiesPurchase()
+  end
+  self.state = "idle"
+  setStatus(nil)
+end
+
+-- commodity (stackable trade goods): buy all units below the cap in one purchase
+G:On("COMMODITY_SEARCH_RESULTS_UPDATED", function(itemID)
+  if B.state ~= "searching" or itemID ~= B.itemID then return end
+  B.commodity = true
+  local cap, maxQty = B.opts.maxUnit, B.opts.qty
+  local qty, cost = 0, 0
+  local n = C_AuctionHouse.GetNumCommoditySearchResults(itemID) or 0
+  for i = 1, n do
+    local r = C_AuctionHouse.GetCommoditySearchResultInfo(itemID, i)
+    if r then
+      if cap and r.unitPrice >= cap then break end
+      local avail = (r.quantity or 0) - (r.numOwnerItems or 0) -- never buy your own listings
+      if maxQty then avail = math.min(avail, maxQty - qty) end
+      if avail > 0 then
+        qty = qty + avail
+        cost = cost + avail * r.unitPrice
+      end
+      if maxQty and qty >= maxQty then break end
+    end
+  end
+  if qty == 0 then
+    B.state = "idle"
+    setStatus("Nothing left under " .. G.Money(cap) .. " for " .. G.ItemName(itemID) .. ".")
+    return
+  end
+  B.pick = { qty = qty, cost = cost }
+  B.state = "ready"
+  setStatus(("%s x%d for %s (avg %s)"):format(G.ItemName(itemID), qty, G.Money(cost), G.Money(cost / qty)), "Buy")
+end)
+
+-- regular items (gear etc.): one auction at a time, cheapest first
+G:On("ITEM_SEARCH_RESULTS_UPDATED", function(itemKey)
+  if B.state ~= "searching" or not itemKey or itemKey.itemID ~= B.itemID then return end
+  B.commodity = false
+  local cap = B.opts.maxUnit
+  local n = C_AuctionHouse.GetNumItemSearchResults(itemKey) or 0
+  for i = 1, n do
+    local r = C_AuctionHouse.GetItemSearchResultInfo(itemKey, i)
+    if r and r.buyoutAmount and not r.containsOwnerItem then
+      local unit = r.buyoutAmount / math.max(r.quantity or 1, 1)
+      if cap and unit >= cap then break end
+      B.pick = { auctionID = r.auctionID, cost = r.buyoutAmount, qty = r.quantity or 1 }
+      B.state = "ready"
+      setStatus(("%s x%d for %s"):format(G.ItemName(B.itemID), B.pick.qty, G.Money(B.pick.cost)), "Buy")
+      return
+    end
+  end
+  B.state = "idle"
+  setStatus("Nothing left under " .. G.Money(cap) .. " for " .. G.ItemName(B.itemID) .. ".")
+end)
+
+-- Called from a button click (hardware event).
+function B:Action()
+  if self.state == "ready" and self.pick then
+    if self.commodity then
+      self.state = "pricing"
+      C_AuctionHouse.StartCommoditiesPurchase(self.itemID, self.pick.qty)
+      setStatus("Getting final price...")
+    else
+      local ok = pcall(C_AuctionHouse.PlaceBid, self.pick.auctionID, self.pick.cost)
+      if ok then
+        self.state = "done"
+        setStatus("Bought " .. G.ItemName(self.itemID) .. " x" .. self.pick.qty .. ". Click to look for more.", "Next")
+      else
+        self.state = "idle"
+        setStatus("Purchase failed. Try again from the list.")
+      end
+    end
+  elseif self.state == "confirm" and self.pick then
+    C_AuctionHouse.ConfirmCommoditiesPurchase(self.itemID, self.pick.qty)
+    self.state = "done"
+    setStatus("Bought " .. G.ItemName(self.itemID) .. " x" .. self.pick.qty .. ".")
+  elseif self.state == "done" then
+    self:Start(self.itemID, self.opts)
+  end
+end
+
+G:On("COMMODITY_PRICE_UPDATED", function(unitPrice, totalPrice)
+  if B.state ~= "pricing" or not B.pick then return end
+  local cap = B.opts.maxUnit
+  -- price moved (someone bought the cheap ones): refuse if it is no longer under the cap
+  if cap and unitPrice and unitPrice >= cap then
+    B:Cancel()
+    setStatus("Price rose to " .. G.Money(unitPrice) .. " each, above your cap. Cancelled.")
+    return
+  end
+  B.pick.cost = totalPrice
+  B.state = "confirm"
+  setStatus(("Confirm %s x%d for %s?"):format(G.ItemName(B.itemID), B.pick.qty, G.Money(totalPrice)), "Confirm")
+end)
+
+G:On("COMMODITY_PURCHASE_FAILED", function()
+  if B.state == "confirm" or B.state == "done" or B.state == "pricing" then
+    B.state = "idle"
+    setStatus("Purchase failed (listing gone or not enough gold).")
+  end
+end)
+
+G:On("AUCTION_HOUSE_CLOSED", function() B.state = "idle"; B.text = nil end)
