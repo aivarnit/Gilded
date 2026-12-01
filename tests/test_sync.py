@@ -105,5 +105,23 @@ f3 = json.load(gzip.open(fp, "rt"))
 assert f3["salesSince"] == clock[0], "long gap restarts tracking"
 # local sync mode writes salesSince + 7-value rows into SyncData.lua
 lua_out = open(os.path.join(addon, "Data", "SyncData.lua")).read()
+# ---------------------------------------------------------------- house list unavailable (HTTP 404)
+class NoIndexAPI(FakeAPI):
+    def get(self, path, ns, params=None, if_modified_since=None):
+        if "/auctions" in path and path.rstrip("/").endswith("/auctions"):
+            return None, None, 404                              # index gone, both URL forms
+        if path == "/data/wow/ruleset/index":
+            return {"rulesets": [{"id": 1}, {"id": 2}, {"id": 15}]}, None, 200
+        if path.endswith("/111/commodities"):
+            return {"auctions": [{"id": 9, "item": {"id": 2589}, "unit_price": 7, "quantity": 3, "time_left": "LONG"}]}, None, 200
+        if "/auctions/" in path:
+            return None, None, 404                              # other houses: no data
+        return FakeAPI.get(self, path, ns, params, if_modified_since)
+gs.CACHE_DIR = os.path.join(tmp, "cache_noindex")
+fp2 = os.path.join(tmp, "feed-noindex.json.gz")
+gs.build_feed(NoIndexAPI(), cfg, fp2)
+fn = json.load(gzip.open(fp2, "rt"))
+assert list(fn["houses"]) == ["111"] and fn["houses"]["111"]["name"] == "Alliance (Normal)", fn["houses"].keys()
+assert fn["houses"]["111"]["items"]["2589"][0] == 7
 print("sync tests passed")
 print(addon)

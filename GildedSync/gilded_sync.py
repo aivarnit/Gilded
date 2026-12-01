@@ -398,12 +398,38 @@ def write_lua(path, ruleset, ruleset_name, houses, vendor, recipes, used_items, 
 
 
 # --------------------------------------------------------------------------- main flow
+# Forever's auction houses, by id (all rulesets list the same 15; there is no 122).
+# Names come from the community mapping, used only for display: the addon matches your
+# house by comparing prices, not by name.
+KNOWN_HOUSES = {
+    110: "Alliance (PvP)", 111: "Alliance (Normal)", 112: "Alliance (Hardcore)",
+    113: "Horde (PvP)", 114: "Horde (Normal)", 115: "Horde (Hardcore)",
+    116: "Blackwater (PvP)", 117: "Blackwater (Normal)", 118: "Blackwater (Hardcore)",
+    119: "Alliance (RP)", 120: "Horde (RP)", 121: "Blackwater (RP)",
+    123: "Alliance (RP-PvP)", 124: "Horde (RP-PvP)", 125: "Blackwater (RP-PvP)",
+}
+
+
 def house_index(api, ruleset):
-    data, _, status = api.get(f"/data/wow/ruleset/{ruleset}/auctions/", "dynamic")
-    if not data:
-        sys.exit(f"Could not read the auction house list for ruleset {ruleset} (HTTP {status}). "
-                 "Check region and ruleset_id in config.json, or run with --houses.")
-    return [(h["id"], h.get("name") or f"House {h['id']}") for h in data.get("auctions", [])]
+    """List of (house id, name). Blizzard has changed this endpoint's URL since launch, so try
+    the variants, then other rulesets, then fall back to the known house ids."""
+    rulesets = [ruleset]
+    idx, _, _ = api.get("/data/wow/ruleset/index", "dynamic")
+    for r in (idx or {}).get("rulesets", []):
+        if r.get("id") and r["id"] not in rulesets:
+            rulesets.append(r["id"])
+    for rs in rulesets:
+        for path in (f"/data/wow/ruleset/{rs}/auctions/", f"/data/wow/ruleset/{rs}/auctions"):
+            data, _, status = api.get(path, "dynamic")
+            houses = [(h["id"], h.get("name") or KNOWN_HOUSES.get(h["id"]) or f"House {h['id']}")
+                      for h in (data or {}).get("auctions", []) if h.get("id")]
+            if houses:
+                if rs != ruleset:
+                    log(f"Auction house list found under ruleset {rs} ({path}).")
+                return houses
+            log(f"Auction house list {path}: HTTP {status}")
+    log("Blizzard's auction house list is unavailable; trying the known house ids 110-125 directly.")
+    return sorted(KNOWN_HOUSES.items())
 
 
 def ruleset_name(api, ruleset):
