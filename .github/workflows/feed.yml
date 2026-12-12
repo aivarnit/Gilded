@@ -2,9 +2,12 @@ name: price feed
 
 # Every hour: download WoW: Forever auction data from Blizzard with the repo owner's API key
 # (stored as secrets) and publish it as the "feed" release, which the Gilded app downloads.
+# GitHub treats schedules as best-effort and skips many runs, so try every 15 minutes; a run
+# only publishes when Blizzard has new data (about hourly). For a reliable hourly feed, also
+# trigger it from outside (see "Reliable hourly updates" in the README).
 on:
   schedule:
-    - cron: "17 * * * *"
+    - cron: "4,19,34,49 * * * *"
   workflow_dispatch:
 
 permissions:
@@ -12,7 +15,7 @@ permissions:
 
 concurrency:
   group: price-feed
-  cancel-in-progress: false
+  cancel-in-progress: false   # runs queue up instead of overlapping
 
 jobs:
   feed:
@@ -46,12 +49,14 @@ jobs:
         run: python GildedSync/gilded_sync.py --feed out/feed-${{ matrix.region }}.json.gz
 
       - uses: actions/cache/save@v4
-        if: always()
+        # after a new feed (or a failure, so retries skip the slow downloads); not on no-change runs
+        if: always() && (failure() || hashFiles(format('out/feed-{0}.json.gz', matrix.region)) != '')
         with:
           path: GildedSync/cache
           key: feed-static-${{ matrix.region }}-${{ github.run_id }}
 
       - name: Publish to the "feed" release
+        if: hashFiles(format('out/feed-{0}.json.gz', matrix.region)) != ''
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

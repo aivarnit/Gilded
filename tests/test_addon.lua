@@ -239,18 +239,29 @@ MOCK.tooltipFn(GameTooltip, { id = 2589 })
 local joined = table.concat(GameTooltip._lines, "\n")
 check("tooltip: Auction unit price", joined:find("Auction = 8") ~= nil, joined)
 check("tooltip: coin icons", joined:find("UI%-CopperIcon") ~= nil, joined)
-check("tooltip: no vendor lines", joined:find("Vendor") == nil and joined:find("flip") == nil, joined)
+check("tooltip: vendor unit price", joined:find("Vendor = 13") ~= nil and joined:find("flip") == nil, joined)
+check("tooltip: vendor line before auction", joined:find("Vendor = ") < joined:find("Auction = "), joined)
 check("tooltip: no stack line without shift", joined:find("x20") == nil, joined)
 MOCK.shift = true
 GameTooltip._lines = {}
 MOCK.tooltipFn(GameTooltip, { id = 2589 })
 joined = table.concat(GameTooltip._lines, "\n")
 check("tooltip: shift shows stack", joined:find("Auction x20 = 1") ~= nil and joined:find("60") ~= nil, joined)  -- 20 x 8c = 1s 60c
+check("tooltip: shift shows vendor stack", joined:find("Vendor x20 = 2") ~= nil, joined)  -- 20 x 13c = 2s 60c
+check("tooltip: no unit lines while shift", joined:find("Vendor = ") == nil and joined:find("Auction = ") == nil, joined)
 MOCK.shift = false
 GameTooltip._lines = {}
 MOCK.tooltipFn(GameTooltip, { id = 2570 })
 joined = table.concat(GameTooltip._lines, "\n")
 check("tooltip mat cost", joined:find("Mat cost") ~= nil, joined)
+-- Blizzard's own Sell Price line is skipped (setting on by default), only on item tooltips we own
+local skip = MOCK.linePre and MOCK.linePre[11]
+check("sell price line hidden", skip and skip(GameTooltip, {}) == true)
+check("other tooltips untouched", skip and skip({}, {}) == nil)
+G.settings.hideBlizzSellPrice = false
+check("setting turns it back on", skip(GameTooltip, {}) == nil)
+G.settings.hideBlizzSellPrice = true
+check("settings checkbox offered", G.Tooltip.canHideSellPrice == true)
 -- Shift press redraws the tooltip
 local refreshed = false
 GameTooltip.IsShown = function() return true end

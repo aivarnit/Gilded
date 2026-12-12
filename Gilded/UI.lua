@@ -837,7 +837,12 @@ UI.builders.settings = function(page)
   local auto = Check(page, "Full scan automatically when I open the auction house (max once per 15 min)", function() return S.autoScan end, function(v) S.autoScan = v end)
   auto:SetPoint("TOPLEFT", 0, y); y = y - 28
   local tips = Check(page, "Show prices on item tooltips and bag value on the backpack", function() return S.tooltip end, function(v) S.tooltip = v end)
-  tips:SetPoint("TOPLEFT", 0, y); y = y - 40
+  tips:SetPoint("TOPLEFT", 0, y); y = y - 28
+  if G.Tooltip.canHideSellPrice then
+    local hideSell = Check(page, "Hide Blizzard's \"Sell Price\" line (Gilded's Vendor line shows it)", function() return S.hideBlizzSellPrice ~= false end, function(v) S.hideBlizzSellPrice = v end)
+    hideSell:SetPoint("TOPLEFT", 0, y); y = y - 28
+  end
+  y = y - 12
 
   local info = Label(page, "", "small")
   info:SetPoint("TOPLEFT", 0, y)

@@ -528,6 +528,7 @@ def collect_houses(api, ruleset, wanted="all", use_state=False):
     state = load_json("state.json", {}) if use_state else {}
     changed = False
     raw = {}
+    collect_houses.last_modified = {}
     for hid, name, link in houses:
         listings = {}
         auctions = {}
@@ -549,6 +550,8 @@ def collect_houses(api, ruleset, wanted="all", use_state=False):
             else:
                 payload, lm, status = api.get(path, "dynamic", if_modified_since=lm_prev)
             statuses.append(status)
+            if lm:
+                collect_houses.last_modified[f"{hid}{suffix}"] = lm
             if status == 304 and prev:
                 for item_id, ls in prev.get("listings", {}).items():
                     listings.setdefault(int(item_id), []).extend(tuple(x) for x in ls)
@@ -592,6 +595,14 @@ def build_feed(api, cfg, out_path, refresh_static=False):
     import gzip
     ruleset = cfg["ruleset_id"]
     raw, _ = collect_houses(api, ruleset)
+    # The workflow runs every 15 minutes (GitHub skips many scheduled runs); Blizzard updates
+    # about hourly. Publish only when the data actually changed, so sales aren't diluted by
+    # repeated snapshots of the same data.
+    stamps = dict(collect_houses.last_modified)
+    stamp_file = f"feed-lastmod-forever-{cfg['region']}.json"
+    if raw and stamps and stamps == load_json(stamp_file, None) and not refresh_static:
+        log("Blizzard hasn't published new auction data since the last feed; nothing to do.")
+        return False
     recipes, vendor, used = static_data(api, raw, cfg, refresh_static)
     feed = {
         "format": 1,
@@ -617,7 +628,9 @@ def build_feed(api, cfg, out_path, refresh_static=False):
     with gzip.open(tmp, "wt", encoding="utf-8") as f:
         json.dump(feed, f, separators=(",", ":"))
     os.replace(tmp, out_path)
+    save_json(stamp_file, stamps)
     log(f"Wrote feed {out_path} ({os.path.getsize(out_path) / 1e6:.1f} MB, {len(feed['houses'])} houses)")
+    return True
 
 
 def sync_once(api, cfg, refresh_static=False):

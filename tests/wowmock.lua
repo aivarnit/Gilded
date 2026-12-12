@@ -16,7 +16,7 @@ UISpecialFrames = {}
 DEFAULT_CHAT_FRAME = { AddMessage = function(_, m) MOCK.chat = MOCK.chat or {}; table.insert(MOCK.chat, m) end }
 ITEM_QUALITY_COLORS = { [1] = { hex = "|cffffffff" }, [2] = { hex = "|cff1eff00" } }
 SlashCmdList = {}
-Enum = { BagIndex = { ReagentBag = 5 }, AuctionHouseSortOrder = { Price = 0 }, TooltipDataType = { Item = 0 }, CraftingReagentType = { Basic = 1 } }
+Enum = { TooltipDataLineType = { SellPrice = 11 }, BagIndex = { ReagentBag = 5 }, AuctionHouseSortOrder = { Price = 0 }, TooltipDataType = { Item = 0 }, CraftingReagentType = { Basic = 1 } }
 function UnitName() return "Tester" end
 function GetRealmName() return "Forever" end
 function GetMoney() return MOCK.money end
@@ -175,7 +175,10 @@ GameTooltip = newObj("GameTooltip")
 ItemRefTooltip = newObj("GameTooltip")
 MainMenuBarBackpackButton = newObj("Button")
 ChatFontNormal = {}
-TooltipDataProcessor = { AddTooltipPostCall = function(_, fn) MOCK.tooltipFn = fn end }
+TooltipDataProcessor = {
+  AddTooltipPostCall = function(_, fn) MOCK.tooltipFn = fn end,
+  AddLinePreCall = function(lineType, fn) MOCK.linePre = MOCK.linePre or {}; MOCK.linePre[lineType] = fn end,
+}
 
 function MOCK.fire(event, ...)
   for _, f in ipairs(MOCK.events[event] or {}) do f._scripts.OnEvent(f, event, ...) end

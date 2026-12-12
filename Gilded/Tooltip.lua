@@ -18,16 +18,25 @@ local function stackCount(tooltip)
   if owner and owner.count then return owner.count end
 end
 
--- Auction:      price of one
--- Auction x20:  price of the whole stack (hold Shift)
+-- Vendor / Auction:          price of one
+-- Vendor x20 / Auction x20:  the whole stack (hold Shift)
 -- plus how fast it sells and what it costs you to craft, when known.
--- The game already shows the vendor price, so we don't repeat it.
 function T:AddLines(tooltip, itemID)
   if not G.db or not G.settings.tooltip or not itemID then return end
   local count = stackCount(tooltip) or 1
   local unit = G.Prices:Value(itemID)
   local added = false
 
+  -- Vendor, same style as Auction: one item, or the whole stack with Shift
+  local vendor = G.Vendor:Sell(itemID)
+  if vendor and vendor > 0 then
+    if IsShiftKeyDown() and count > 1 then
+      tooltip:AddDoubleLine("Vendor x" .. count, G.Coins(vendor * count), 1, 1, 1, 1, 1, 1)
+    else
+      tooltip:AddDoubleLine("Vendor", G.Coins(vendor), 1, 1, 1, 1, 1, 1)
+    end
+    added = true
+  end
   if unit then
     if IsShiftKeyDown() and count > 1 then
       tooltip:AddDoubleLine("Auction x" .. count, G.Coins(unit * count), 1, 1, 1, 1, 1, 1)
@@ -92,6 +101,21 @@ local function onItem(tooltip, data)
   local itemID = data and data.id
   if not itemID and tooltip.GetItem then itemID = G.IDFromLink(select(2, tooltip:GetItem())) end
   pcall(T.AddLines, T, tooltip, itemID)
+end
+
+-- Hide Blizzard's own "Sell Price" line: our Vendor line shows the same price (and the stack
+-- price with Shift). Modern clients let an addon skip one line type while the tooltip is
+-- built, so nothing else in the tooltip is touched. Turn it off in Settings.
+T.canHideSellPrice = false
+if TooltipDataProcessor and TooltipDataProcessor.AddLinePreCall and Enum and Enum.TooltipDataLineType
+   and Enum.TooltipDataLineType.SellPrice then
+  TooltipDataProcessor.AddLinePreCall(Enum.TooltipDataLineType.SellPrice, function(tooltip)
+    if G.db and G.settings.tooltip and G.settings.hideBlizzSellPrice ~= false
+       and (tooltip == GameTooltip or tooltip == ItemRefTooltip) then
+      return true -- skip this line
+    end
+  end)
+  T.canHideSellPrice = true
 end
 
 if TooltipDataProcessor and TooltipDataProcessor.AddTooltipPostCall and Enum and Enum.TooltipDataType then

@@ -122,6 +122,27 @@ Blizzard API key, which stays in GitHub's encrypted secrets and never ships in t
    [release workflow](.github/workflows/release.yml) tests, builds `Gilded.exe` and the addon
    zip, and publishes the release.
 
+### Reliable hourly updates
+
+GitHub treats scheduled workflows as best effort and skips many runs on busy days, sometimes
+for hours. The workflow tries every 15 minutes and only publishes when Blizzard has new data,
+which helps. For a feed that updates every hour no matter what, have another machine start
+the workflow. Any always-on box works (a homelab server, a Raspberry Pi, a NAS):
+
+1. GitHub → **Settings → Developer settings → Personal access tokens → Fine-grained tokens →
+   Generate new token**. Repository access: **Only select repositories → Gilded**.
+   Permissions: **Actions: Read and write**. Nothing else.
+2. On the always-on machine (Linux):
+   ```bash
+   echo 'PASTE_TOKEN_HERE' > ~/.gilded-token && chmod 600 ~/.gilded-token
+   crontab -e
+   ```
+   and add this line (runs at :07 and :37 every hour):
+   ```
+   7,37 * * * * curl -fsS -X POST -H "Authorization: Bearer $(cat ~/.gilded-token)" -H "Accept: application/vnd.github+json" https://api.github.com/repos/aivarnit/Gilded/actions/workflows/feed.yml/dispatches -d '{"ref":"main"}'
+   ```
+Runs with nothing new finish in about a minute and publish nothing, so extra triggers are harmless.
+
 EU players: add `eu` to the region list in `feed.yml`.
 GitHub pauses scheduled workflows in a repo with no commits for 60 days. Re-enable the
 workflow from the Actions tab if that happens.

@@ -3,7 +3,7 @@ local ADDON, G = ...
 G = G or {}
 _G.Gilded = G
 G.name = ADDON or "Gilded"
-G.version = "1.4.2"
+G.version = "1.4.5"
 
 local DEFAULTS = {
   prices = {},       -- [itemID] = { min, market, qty, t }   (from your own in-game scans)
@@ -27,6 +27,7 @@ local DEFAULTS = {
     minFlipProfit = 100,   -- copper; hide flips worth less than this
     autoScan = true,       -- full scan when you open the AH (if 15 min have passed)
     tooltip = true,
+    hideBlizzSellPrice = true, -- Gilded's Vendor line replaces Blizzard's "Sell Price"
     historyDays = 30,
     valueBy = "min",       -- value items by current lowest buyout ("min") or "market"
   },

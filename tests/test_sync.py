@@ -183,5 +183,24 @@ real.get("/data/wow/item/1", "static")
 assert "namespace=dynamic-forever-us" in seen[0] and "namespace=static-forever-us" in seen[1], seen
 eu = gs.Blizzard(dict(cfg, client_id="x", client_secret="y", region="eu"))
 assert eu.namespace("dynamic") == "dynamic-forever-eu"
+# ---------------------------------------------------------------- unchanged data is not republished
+class StampAPI(FakeAPI):
+    lm = "Tue, 08 Dec 2026 09:00:00 GMT"
+    def get(self, path, ns, params=None, if_modified_since=None):
+        if path == "/data/wow/ruleset/2/auctions/":
+            return {"auctions": [{"id": 111, "name": "Alliance"}]}, None, 200
+        if path.endswith("/111/commodities"):
+            return {"auctions": [{"id": 1, "item": {"id": 2589}, "unit_price": 8, "quantity": 5, "time_left": "LONG"}]}, self.lm, 200
+        if path.endswith("/111"):
+            return {"auctions": []}, self.lm, 200
+        return FakeAPI.get(self, path, ns, params, if_modified_since)
+gs.CACHE_DIR = os.path.join(tmp, "cache_stamp")
+sa = StampAPI()
+fp4 = os.path.join(tmp, "stamp", "feed-us.json.gz")
+assert gs.build_feed(sa, cfg, fp4) is True and os.path.exists(fp4)
+os.remove(fp4)
+assert gs.build_feed(sa, cfg, fp4) is False and not os.path.exists(fp4), "same data must not be republished"
+sa.lm = "Tue, 08 Dec 2026 10:00:00 GMT"
+assert gs.build_feed(sa, cfg, fp4) is True and os.path.exists(fp4), "new data must be published"
 print("sync tests passed")
 print(addon)
