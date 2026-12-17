@@ -89,6 +89,7 @@ function P:AutoMatch()
     G.settings.matchedHouse = best
     if changed then
       G:Print(("matched your auction house to %s (%d%% of %d items agree)."):format(self:HouseName(best), math.floor(bestScore * 100), bestN))
+      self:RecordSyncHistory()
     end
   end
 end
@@ -145,6 +146,27 @@ function P:BuyCost(itemID)
 end
 
 -- ---------------------------------------------------------------- storing scans
+-- Daily candle per item: { low, market, open, close, high, listed }. Index 1 (lowest price
+-- seen that day) and 2 (market) are what older versions stored, so old data still works.
+function P:Observe(itemID, min, market, qty, t)
+  if not min or min <= 0 then return end
+  local h = G.db.history[itemID]
+  if not h then h = {}; G.db.history[itemID] = h end
+  local day = G.Day(t)
+  local c = h[day]
+  if not c then
+    h[day] = { min, market or min, min, min, min, qty }
+    return
+  end
+  if not c[3] then c[3] = c[1] end               -- open (upgrade old entries)
+  if min < c[1] then c[1] = min end              -- low
+  c[2] = market or c[2]                          -- market: latest
+  c[4] = min                                     -- close: latest
+  if min > (c[5] or c[1]) then c[5] = min end    -- high
+  if not c[5] then c[5] = math.max(c[1], c[3]) end
+  if qty then c[6] = qty end                     -- listed: latest
+end
+
 function P:StoreScan(byItem, scanTime)
   local prices, history = G.db.prices, G.db.history
   local day = G.Day(scanTime)
@@ -153,10 +175,7 @@ function P:StoreScan(byItem, scanTime)
     local min, market, qty = P.Stats(listings)
     if min then
       prices[itemID] = { min, market, qty, scanTime }
-      local h = history[itemID]
-      if not h then h = {}; history[itemID] = h end
-      local today = h[day]
-      if not today or min < today[1] then h[day] = { min, market } end
+      self:Observe(itemID, min, market, qty, scanTime)
       n = n + 1
     end
   end
@@ -192,6 +211,62 @@ function P:HistoryAvg(itemID)
   if n == 0 then return nil end
   return math.floor(sum / n), n
 end
+
+-- ---------------------------------------------------------------- usual price (for AH flips)
+-- What an item normally sells for. Past days only (today's cheap listings would drag the
+-- average down and hide the very deals we're looking for). Median of daily market values,
+-- so one odd day doesn't skew it. Falls back to today's market value.
+-- Returns price, source ("history" | "market"), days used.
+function P:Reference(itemID)
+  local h = G.db.history[itemID]
+  local today = G.Day()
+  if h then
+    local vals = {}
+    for day, v in pairs(h) do
+      if day < today and day >= today - 14 then vals[#vals + 1] = v[2] or v[1] end
+    end
+    if #vals >= 1 then
+      table.sort(vals)
+      local mid = math.floor((#vals + 1) / 2)
+      local med = (#vals % 2 == 1) and vals[mid] or (vals[mid] + vals[mid + 1]) / 2
+      local swing = vals[1] > 0 and (vals[#vals] / vals[1]) or math.huge
+      if #vals >= 2 then return math.floor(med + 0.5), "history", #vals, swing end
+    end
+  end
+  local p = self:Get(itemID)
+  if p and (p.market or p.min) then return p.market or p.min, "market", 0, 1 end
+end
+
+-- Days of history for an item: { {day, low, market, open, close, high, listed}, ... } sorted
+function P:Candles(itemID, days)
+  local h = G.db.history[itemID]
+  local out = {}
+  if not h then return out end
+  local first = G.Day() - (days or 30) + 1
+  for day, c in pairs(h) do
+    if day >= first then
+      local low, market = c[1], c[2] or c[1]
+      local open, close = c[3] or low, c[4] or low
+      local high = c[5] or math.max(low, open, close)
+      out[#out + 1] = { day, low, market, open, close, high, c[6] }
+    end
+  end
+  table.sort(out, function(a, b) return a[1] < b[1] end)
+  return out
+end
+
+-- Keep a daily price history from the live feed too (not only from your own scans), so
+-- the usual price is known even on days you don't scan.
+function P:RecordSyncHistory()
+  local s, house = _G.GildedSyncData, self:ActiveHouse()
+  if not (s and s.time and house and s.houses[house]) then return end
+  if (G.db.syncHistoryTime or 0) >= s.time then return end
+  for itemID, row in pairs(s.houses[house].items) do
+    if row[1] and row[1] > 0 then self:Observe(itemID, row[1], row[2], row[3], s.time) end
+  end
+  G.db.syncHistoryTime = s.time
+end
+G:On("PLAYER_LOGIN", function() C_Timer.After(5, function() P:RecordSyncHistory() end) end)
 
 -- ---------------------------------------------------------------- sales speed
 -- How fast an item sells. Live feed: real counts from auction ids (bought + a few cancelled).

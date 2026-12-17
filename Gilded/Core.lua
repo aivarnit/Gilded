@@ -3,7 +3,7 @@ local ADDON, G = ...
 G = G or {}
 _G.Gilded = G
 G.name = ADDON or "Gilded"
-G.version = "1.4.5"
+G.version = "1.6.0"
 
 local DEFAULTS = {
   prices = {},       -- [itemID] = { min, market, qty, t }   (from your own in-game scans)
@@ -25,6 +25,15 @@ local DEFAULTS = {
     ahCut = 0.05,          -- 5% faction AH, set 0.15 for a neutral (Blackwater) AH
     buyTolerance = 0.10,   -- shopping list: pay up to market +10%
     minFlipProfit = 100,   -- copper; hide flips worth less than this
+    ahf = {                -- AH flip filters (also on the AH Flips tab)
+      disc = 0.30,         -- a deal is at least 30% under the usual price
+      maxPrice = 0,        -- skip listings above this many copper each (0 = any)
+      minSales = 1,        -- item sells at least this many a day (0 = any)
+      maxDays = 3,         -- you can resell what you buy within this many days (0 = any)
+      minDays = 3,         -- days of price history needed (0 = allow today's market)
+      steady = true,       -- skip items whose daily price swings more than 2x
+    },
+    itemView = true,       -- open Gilded's item window when you pick an item in the AH
     autoScan = true,       -- full scan when you open the AH (if 15 min have passed)
     tooltip = true,
     hideBlizzSellPrice = true, -- Gilded's Vendor line replaces Blizzard's "Sell Price"
@@ -281,6 +290,10 @@ G:On("ADDON_LOADED", function(name)
   G.db = GildedDB
   G.cdb = GildedCharDB
   G.settings = GildedDB.settings
+  -- migrate 1.5.0 AH flip settings
+  local S = G.settings
+  if S.ahFlipDiscount then S.ahf.disc = S.ahFlipDiscount; S.ahFlipDiscount = nil end
+  if S.ahFlipMinSales then S.ahFlipMinSales = nil end
   G:Fire("DB_READY")
 end)
 
@@ -303,6 +316,7 @@ SlashCmdList.GILDED = function(msg)
   if cmd == "" then G.UI:Toggle()
   elseif cmd == "scan" then G.Scanner:Start(true)
   elseif cmd == "flips" then G.UI:Show("flips")
+  elseif cmd == "ahflips" then G.UI:Show("ahflips")
   elseif cmd == "craft" then G.UI:Show("craft")
   elseif cmd == "shop" then G.UI:Show("shop")
   elseif cmd == "ledger" then G.UI:Show("ledger")
@@ -320,7 +334,7 @@ SlashCmdList.GILDED = function(msg)
     G:Print(G.ItemName(id) .. ": min " .. G.Money(p and p.min) .. ", market " .. G.Money(p and p.market)
       .. ", vendor " .. G.Money(G.Vendor:Sell(id)) .. (p and (" (" .. p.src .. ", " .. G.Ago(p.t) .. ")") or ""))
   else
-    G:Print("/gilded [scan | flips | craft | shop | ledger | bags | house | minimap | price <item> | diag]")
+    G:Print("/gilded [scan | flips | ahflips | craft | shop | ledger | bags | house | minimap | price <item> | diag]")
   end
 end
 

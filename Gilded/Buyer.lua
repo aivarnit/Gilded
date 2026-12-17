@@ -79,10 +79,11 @@ G:On("ITEM_SEARCH_RESULTS_UPDATED", function(itemKey)
   if B.state ~= "searching" or not itemKey or itemKey.itemID ~= B.itemID then return end
   B.commodity = false
   local cap = B.opts.maxUnit
+  local want = B.opts.auctionID -- a specific auction (clicked in the item window)
   local n = C_AuctionHouse.GetNumItemSearchResults(itemKey) or 0
   for i = 1, n do
     local r = C_AuctionHouse.GetItemSearchResultInfo(itemKey, i)
-    if r and r.buyoutAmount and not r.containsOwnerItem then
+    if r and r.buyoutAmount and not r.containsOwnerItem and (not want or r.auctionID == want) then
       local unit = r.buyoutAmount / math.max(r.quantity or 1, 1)
       if cap and unit >= cap then break end
       B.pick = { auctionID = r.auctionID, cost = r.buyoutAmount, qty = r.quantity or 1 }

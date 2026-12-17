@@ -213,6 +213,83 @@ function S:Flips()
   return out
 end
 
+-- ---------------------------------------------------------------- auction house flips
+-- Listings well under an item's usual price, to buy and relist. To keep this honest:
+--  * the resell price is capped at 1c under the next listing that isn't a deal (what you
+--    could really sell for today), never an old high price;
+--  * filters (AH Flips tab): deal %, max price, sales speed, resell time, price history,
+--    steady prices.
+-- Row: { itemID, qty, cheapest, resale, profit, "scan", cost, maxBuy, refSrc, resaleNet,
+--        usual, nextListing, daysToSell, perDay, histDays, swing }
+function S:CurrentListings()
+  local source = self.listings
+  if not next(source) and G.db.cheap and next(G.db.cheap) then
+    source = {}
+    for itemID, row in pairs(G.db.cheap) do
+      local l = {}
+      for j = 1, #row, 2 do l[#l + 1] = { row[j], row[j + 1] } end
+      source[itemID] = l
+    end
+  end
+  return source
+end
+
+function S:AHFlips()
+  local out = {}
+  local F = G.settings.ahf or {}
+  local disc = F.disc or 0.30
+  local cut = G.settings.ahCut or 0.05
+  local minProfit = G.settings.minFlipProfit or 0
+  for itemID, listings in pairs(self:CurrentListings()) do
+    local usual, refSrc, histDays, swing = G.Prices:Reference(itemID)
+    local ok = usual and usual > 0
+    if ok and (F.minDays or 0) > 0 and (refSrc ~= "history" or (histDays or 0) < F.minDays) then ok = false end
+    if ok and F.steady and swing and swing > 2 then ok = false end
+    local perDay
+    if ok and (F.minSales or 0) > 0 then
+      local sales = G.Prices:Sales(itemID)
+      perDay = sales and sales.perDay
+      if not perDay or perDay < F.minSales then ok = false end
+    end
+    if ok then
+      table.sort(listings, function(x, y) return x[1] < y[1] end)
+      local maxBuy = usual * (1 - disc)
+      -- what you could really sell for: just under the first listing that isn't a deal
+      local nextListing
+      for j = 1, #listings do
+        if listings[j][1] > maxBuy then nextListing = listings[j][1]; break end
+      end
+      local resale = usual
+      if nextListing and nextListing - 1 < resale then resale = nextListing - 1 end
+      local resaleNet = resale * (1 - cut)
+      local qty, cost, profit, cheapest = 0, 0, 0, nil
+      for j = 1, #listings do
+        local unit, n = listings[j][1], listings[j][2]
+        if unit > maxBuy then break end
+        if unit < resaleNet and ((F.maxPrice or 0) == 0 or unit <= F.maxPrice) then
+          qty = qty + n
+          cost = cost + unit * n
+          profit = profit + (resaleNet - unit) * n
+          cheapest = cheapest and math.min(cheapest, unit) or unit
+        end
+      end
+      if qty > 0 and profit >= minProfit then
+        if not perDay then
+          local sales = G.Prices:Sales(itemID)
+          perDay = sales and sales.perDay
+        end
+        local daysToSell = (perDay and perDay > 0) and (qty / perDay) or nil
+        if not ((F.maxDays or 0) > 0 and (not daysToSell or daysToSell > F.maxDays)) then
+          out[#out + 1] = { itemID, qty, cheapest, resale, profit, "scan", cost, maxBuy, refSrc, resaleNet,
+                            usual, nextListing, daysToSell, perDay, histDays, swing }
+        end
+      end
+    end
+  end
+  table.sort(out, function(x, y) return x[5] > y[5] end)
+  return out
+end
+
 -- Per item and price, how many units disappeared between two scans. A stack that shrank
 -- at the same price was partly bought. Counts expired auctions too (scans can't tell), so
 -- it's an estimate; the live feed uses auction ids and is exact.

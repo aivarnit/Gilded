@@ -192,6 +192,13 @@ local function List(parent, columns, onClick, onEnter)
         if btn.data then
           self.selected = btn.data
           self:Draw()
+          -- Ctrl+click any item row: open its price chart and listings
+          local d = btn.data
+          local id = d.itemID or d.out or d.item or (type(d[1]) == "number" and d[1]) or nil
+          if IsControlKeyDown and IsControlKeyDown() and id and G.ItemView and self.allowItemView ~= false then
+            G.ItemView:Open(id, { source = "list" })
+            return
+          end
           if onClick then onClick(btn.data, mouse) end
         end
       end)
@@ -270,7 +277,7 @@ UI.List = List
 
 -- ---------------------------------------------------------------- main frame
 local ICON = "Interface\\Icons\\INV_Misc_Coin_02"
-local TABS = { { "flips", "Vendor Flips" }, { "craft", "Crafting" }, { "shop", "Shopping" },
+local TABS = { { "flips", "Vendor Flips" }, { "ahflips", "AH Flips" }, { "craft", "Crafting" }, { "shop", "Shopping" },
                { "ledger", "Ledger" }, { "bags", "Bags" }, { "settings", "Settings" } }
 
 function UI:Build()
@@ -450,7 +457,7 @@ function UI:RefreshBuyBar()
     if B.actionLabel then self.buyAction:SetText(B.actionLabel) end
     self.buyCancel:Show()
   else
-    local buyable = self.current == "flips" or self.current == "shop"
+    local buyable = self.current == "flips" or self.current == "ahflips" or self.current == "shop"
     if not buyable then self.buyText:SetText("")
     else self.buyText:SetText(G.Scanner.ahOpen and (GRAY .. "Click a row to buy it.|r") or (GRAY .. "Open the auction house to buy from these lists.|r")) end
     self.buyAction:Hide()
@@ -587,6 +594,99 @@ UI.builders.flips = function(page)
     end
     summary:SetText(("%d items below vendor price: spend %s, vendor them for %s profit.%s")
       :format(#flips, G.Money(need, true), GREEN .. G.Money(total, true) .. "|r", note))
+    list:SetData(flips)
+  end
+end
+
+UI.builders.ahflips = function(page)
+  local F = G.settings.ahf
+  local scan = Button(page, "Scan now", 100, function() G.Scanner:Start(true) end)
+  scan:SetPoint("TOPLEFT", 0, 0)
+  local status = Label(page, "", "small")
+  status:SetPoint("LEFT", scan, "RIGHT", 10, 0)
+  status:SetPoint("RIGHT", page, "RIGHT", 0, 0)
+
+  -- filter bar
+  local function changed() G:Fire("PRICES_UPDATED") end
+  local filters = {
+    { 132, function() return { { 0.2, "Deal: 20% under" }, { 0.3, "Deal: 30% under" }, { 0.4, "Deal: 40% under" }, { 0.5, "Deal: 50% under" } } end,
+      function() return F.disc end, function(v) F.disc = v; changed() end },
+    { 118, function() return { { 0, "Price: any" }, { 10000, "Price: <= 1g" }, { 100000, "Price: <= 10g" }, { 500000, "Price: <= 50g" }, { 1000000, "Price: <= 100g" } } end,
+      function() return F.maxPrice end, function(v) F.maxPrice = v; changed() end },
+    { 118, function() return { { 0, "Sells: any" }, { 1, "Sells: 1+/day" }, { 5, "Sells: 5+/day" }, { 20, "Sells: 20+/day" } } end,
+      function() return F.minSales end, function(v) F.minSales = v; changed() end },
+    { 132, function() return { { 0, "Resell: any time" }, { 1, "Resell: 1 day" }, { 3, "Resell: 3 days" }, { 7, "Resell: 7 days" } } end,
+      function() return F.maxDays end, function(v) F.maxDays = v; changed() end },
+    { 132, function() return { { 0, "History: any" }, { 3, "History: 3+ days" }, { 7, "History: 7+ days" } } end,
+      function() return F.minDays end, function(v) F.minDays = v; changed() end },
+  }
+  local prev
+  for _, f in ipairs(filters) do
+    local c = Cycle(page, f[1], f[2], f[3], f[4])
+    if prev then c:SetPoint("LEFT", prev, "RIGHT", 4, 0) else c:SetPoint("TOPLEFT", 0, -28) end
+    prev = c
+  end
+  local steady = Check(page, "Steady", function() return F.steady end, function(v) F.steady = v; changed() end)
+  steady:SetPoint("LEFT", prev, "RIGHT", 6, 0)
+
+  local summary = Label(page, "")
+  summary:SetPoint("TOPLEFT", 0, -56)
+
+  -- r = { itemID, qty, cheapest, resale, profit, src, cost, maxBuy, refSrc, resaleNet, usual, nextListing, daysToSell, perDay, histDays, swing }
+  local function each(r) return r[5] / math.max(r[2], 1) end
+  local function roi(r) return (r[7] and r[7] > 0) and (r[5] / r[7]) or nil end
+  local list = List(page, {
+    { title = "Item", width = 150, text = function(r) return itemCell(r[1]) end, sort = function(r) return select(2, G.ItemName(r[1])) or "" end },
+    { title = "Qty", width = 42, align = "RIGHT", text = function(r) return r[2] end, sort = function(r) return r[2] end },
+    { title = "Buy from", width = 84, align = "RIGHT", text = function(r) return G.Money(r[3]) end, sort = function(r) return r[3] end },
+    { title = "Resell at", width = 84, align = "RIGHT", text = function(r)
+        return G.Money(r[4]) .. ((r[12] and r[4] < r[11]) and (GRAY .. "^|r") or "") end, sort = function(r) return r[4] end },
+    { title = "Profit each", width = 80, align = "RIGHT", text = function(r) return GREEN .. G.Money(each(r)) .. "|r" end, sort = each },
+    { title = "Gold needed", width = 92, align = "RIGHT", text = function(r) return G.Money(r[7]) end, sort = function(r) return r[7] end },
+    { title = "Total profit", width = 86, align = "RIGHT", text = function(r) return GREEN .. G.Money(r[5]) .. "|r" end, sort = function(r) return r[5] end },
+    { title = "Return", width = 46, align = "RIGHT", text = function(r)
+        local x = roi(r)
+        if not x then return GRAY .. "-|r" end
+        local pct = math.floor(x * 100 + 0.5)
+        return (pct >= 30 and GREEN or (pct >= 10 and "|cffffd100" or GRAY)) .. pct .. "%|r" end, sort = roi },
+    { title = "Resell in", width = 52, align = "RIGHT", text = function(r)
+        local d = r[13]
+        if not d then return GRAY .. "?|r" end
+        local color = d <= 1 and GREEN or (d <= 3 and "|cffffd100" or RED)
+        if d < 1 then return color .. math.max(1, math.floor(d * 24 + 0.5)) .. "h|r" end
+        return color .. (math.floor(d * 10 + 0.5) / 10) .. "d|r" end, sort = function(r) return r[13] end },
+  }, function(r)
+    if IsShiftKeyDown() then
+      G.Buyer:Start(r[1], { maxUnit = math.floor(r[8]) + 1, qty = r[2], reason = "ahflip" })
+    else
+      G.ItemView:Open(r[1], { dealMax = r[8], resale = r[4], source = "ahflip" })
+    end
+  end, function(r, tt)
+    tt:SetItemByID(r[1])
+    tt:AddLine(" ")
+    tt:AddDoubleLine("Usual price (" .. (r[15] or 0) .. " days)", G.Money(r[11]), 1, 1, 1, 1, 1, 1)
+    if r[12] then tt:AddDoubleLine("Next listing that isn't a deal", G.Money(r[12]), 1, 1, 1, 1, 1, 1) end
+    tt:AddDoubleLine("Resell at" .. ((r[12] and r[4] < r[11]) and " (just under the next listing)" or ""), G.Money(r[4]), 1, 1, 1, 1, 1, 1)
+    tt:AddDoubleLine("Buy " .. r[2] .. " at or under " .. G.Money(r[8]), G.Money(r[7]), 1, 1, 1, 1, 1, 1)
+    tt:AddDoubleLine("Profit after AH cut", GREEN .. G.Money(r[5]) .. "|r  (" .. G.Money(each(r)) .. " each)", 1, 1, 1, 1, 1, 1)
+    if r[14] then tt:AddDoubleLine("Sells", G.Prices.FmtCount(r[14]) .. " a day", 1, 1, 1, 1, 1, 1) end
+    tt:AddLine(GRAY .. "Click for the price chart and listings. Shift+click to buy the deals now.|r", 1, 1, 1, true)
+    tt:AddLine(GRAY .. "Not counted: the relisting deposit.|r", 1, 1, 1, true)
+  end)
+  list:SetPoint("TOPLEFT", 0, -74)
+  list:SetPoint("BOTTOMRIGHT", 0, 0)
+  list.sortCol, list.sortDesc = 7, true
+
+  function page:Refresh()
+    local S = G.Scanner
+    local r0 = G.db.lastScanResult
+    status:SetText(GRAY .. (S.scanning and (S.status or "Scanning...") or ("Last scan: " .. (r0 and G.Ago(r0.t) or "none")))
+      .. "   ^ = capped just under today's next listing|r")
+    local flips = S:AHFlips()
+    local total, need = 0, 0
+    for _, r in ipairs(flips) do total = total + r[5]; need = need + (r[7] or 0) end
+    summary:SetText(("%d deals: spend %s, relist for about %s profit after the AH cut.")
+      :format(#flips, G.Money(need), GREEN .. G.Money(total) .. "|r"))
     list:SetData(flips)
   end
 end
@@ -834,6 +934,8 @@ UI.builders.settings = function(page)
     return { { 1, "Show all" }, { 100, "1 silver" }, { 1000, "10 silver" }, { 5000, "50 silver" }, { 10000, "1 gold" } }
   end, function() return S.minFlipProfit end, function(v) S.minFlipProfit = v; G:Fire("PRICES_UPDATED") end))
 
+  local iv = Check(page, "Open Gilded's price chart when I pick an item in the auction house", function() return S.itemView end, function(v) S.itemView = v end)
+  iv:SetPoint("TOPLEFT", 0, y); y = y - 28
   local auto = Check(page, "Full scan automatically when I open the auction house (max once per 15 min)", function() return S.autoScan end, function(v) S.autoScan = v end)
   auto:SetPoint("TOPLEFT", 0, y); y = y - 28
   local tips = Check(page, "Show prices on item tooltips and bag value on the backpack", function() return S.tooltip end, function(v) S.tooltip = v end)

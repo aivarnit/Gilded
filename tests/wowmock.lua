@@ -11,6 +11,8 @@ hooksecurefunc = function(a, b, c)
   else local orig = _G[a]; _G[a] = function(...) local r = { orig(...) }; b(...); return unpack(r) end end
 end
 MOCK.shift = false
+MOCK.ctrl = false
+IsControlKeyDown = function() return MOCK.ctrl end
 IsShiftKeyDown = function() return MOCK.shift end
 UISpecialFrames = {}
 DEFAULT_CHAT_FRAME = { AddMessage = function(_, m) MOCK.chat = MOCK.chat or {}; table.insert(MOCK.chat, m) end }
@@ -125,6 +127,7 @@ local methods = {
   HookScript = function(self, k, fn) local o = self._scripts[k]; self._scripts[k] = function(...) if o then o(...) end fn(...) end end,
   CreateFontString = function() return newObj("FontString") end,
   CreateTexture = function() return newObj("Texture") end,
+  CreateLine = function() return newObj("Line") end,
   SetText = function(self, t) self._text = t end,
   GetText = function(self) return self._text end,
   Show = function(self) self._shown = true; if self._scripts.OnShow then self._scripts.OnShow(self) end end,
