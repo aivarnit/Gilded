@@ -11,6 +11,7 @@ end
 -- Copper a vendor pays for ONE of this item, or nil if unknown (item not loaded yet).
 function V:Sell(itemID, noRequest)
   if not itemID then return end
+  itemID = G.BaseID(itemID) -- every variant sells to vendors for the same price
   local v = G.db.vendorSell[itemID]
   if v then return v end
   local s = _G.GildedSyncData
@@ -43,10 +44,10 @@ local GetNumSlots = (C_Container and C_Container.GetContainerNumSlots) or GetCon
 local function itemAt(bag, slot)
   if C_Container and C_Container.GetContainerItemInfo then
     local info = C_Container.GetContainerItemInfo(bag, slot)
-    if info then return info.itemID, info.stackCount, info.isBound, info.hasNoValue end
+    if info then return (info.hyperlink and G.KeyFromLink(info.hyperlink)) or info.itemID, info.stackCount, info.isBound, info.hasNoValue end
   elseif GetContainerItemInfo then
     local _, count, _, _, _, _, link, _, noValue, itemID = GetContainerItemInfo(bag, slot)
-    return itemID or G.IDFromLink(link), count, nil, noValue
+    return (link and G.KeyFromLink(link)) or itemID, count, nil, noValue
   end
 end
 V.ItemAt = itemAt

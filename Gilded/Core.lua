@@ -3,7 +3,7 @@ local ADDON, G = ...
 G = G or {}
 _G.Gilded = G
 G.name = ADDON or "Gilded"
-G.version = "1.6.0"
+G.version = "1.9.2"
 
 local DEFAULTS = {
   prices = {},       -- [itemID] = { min, market, qty, t }   (from your own in-game scans)
@@ -32,6 +32,7 @@ local DEFAULTS = {
       maxDays = 3,         -- you can resell what you buy within this many days (0 = any)
       minDays = 3,         -- days of price history needed (0 = allow today's market)
       steady = true,       -- skip items whose daily price swings more than 2x
+      minTotal = 10000,    -- total profit of the flip at least this many copper (1g)
     },
     itemView = true,       -- open Gilded's item window when you pick an item in the AH
     autoScan = true,       -- full scan when you open the AH (if 15 min have passed)
@@ -147,6 +148,36 @@ function G.Coins(copper)
   return neg and ("-" .. out) or out
 end
 
+-- Short form for tables, stat boxes and chart axes: at most two coin units, thousands
+-- separators, so columns never cut a price off. 2,400[g] / 749[g] 70[s] / 12[s] 5[c] / 8[c]
+local function commas(n)
+  local s = tostring(n)
+  local out = s:reverse():gsub("(%d%d%d)", "%1,"):reverse()
+  return (out:gsub("^,", ""))
+end
+G.Commas = commas
+function G.MoneyShort(copper)
+  if copper == nil then return "|cff808080?|r" end
+  copper = math.floor(copper + 0.5)
+  local neg = copper < 0
+  if neg then copper = -copper end
+  local out
+  if copper >= 1000000 then                       -- 100g+: gold only
+    out = commas(math.floor(copper / 10000 + 0.5)) .. GOLD_ICON
+  elseif copper >= 10000 then                     -- 1g-100g: gold + silver
+    local g = math.floor(copper / 10000)
+    local s = math.floor((copper % 10000) / 100 + 0.5)
+    if s == 100 then g, s = g + 1, 0 end
+    out = g .. GOLD_ICON .. (s > 0 and (" " .. s .. SILVER_ICON) or "")
+  elseif copper >= 100 then                       -- 1s-1g: silver + copper
+    local s, c = math.floor(copper / 100), copper % 100
+    out = s .. SILVER_ICON .. (c > 0 and (" " .. c .. COPPER_ICON) or "")
+  else
+    out = copper .. COPPER_ICON
+  end
+  return neg and ("-" .. out) or out
+end
+
 function G.Money(copper, plain)
   if copper == nil then return "|cff808080?|r" end
   if plain == "text" then
@@ -176,25 +207,135 @@ end
 local GetItemInfoCompat = (C_Item and C_Item.GetItemInfo) or GetItemInfo
 local GetItemInfoInstantCompat = (C_Item and C_Item.GetItemInfoInstant) or GetItemInfoInstant
 
+-- ---------------------------------------------------------------- item variants
+-- Random-enchantment items ("Iridium Chain of the Bear" vs "...of Fire Protection") share one
+-- item ID but sell for very different prices. Gilded keys their prices by a variant key: the
+-- item ID plus the link's suffix, packed into one number (plain item IDs stay as they are).
+-- The Gilded app passes these keys straight through from the feed.
+local VKEY, VOFF = 1048576, 40000
+function G.VariantKey(itemID, suffix)
+  suffix = tonumber(suffix) or 0
+  if not itemID or suffix == 0 then return itemID end
+  return itemID + (suffix + VOFF) * VKEY
+end
+function G.BaseID(key)
+  if not key then return end
+  if key < VKEY then return key end
+  return key % VKEY
+end
+function G.Suffix(key)
+  if not key or key < VKEY then return 0 end
+  return math.floor(key / VKEY) - VOFF
+end
+-- item:ID:enchant:gem1:gem2:gem3:gem4:suffix:...
+function G.KeyFromLink(link)
+  if not link then return end
+  local id, rest = link:match("item:(%d+)([%-:%d]*)")
+  id = tonumber(id)
+  if not id then return end
+  local f, i = {}, 0
+  for v in (rest .. ":"):gmatch("([^:]*):") do i = i + 1; f[i] = v end
+  -- rest starts with ":", so f[1] is empty: f[2] enchant, f[3..6] gems, f[7] suffix
+  local key = G.VariantKey(id, tonumber(f[7]))
+  if key ~= id and G.db then
+    G.db.variantLinks = G.db.variantLinks or {}
+    if not G.db.variantLinks[key] then G.db.variantLinks[key] = link:match("|H(item:[^|]+)|h") or link:match("(item:[%-:%d]+)") end
+  end
+  return key
+end
+
+-- AH search key for a (variant) key, and whether a search result row is that variant.
+function G.SearchKey(key, plain)
+  local suffix = G.Suffix(key)
+  if suffix ~= 0 and not plain then return C_AuctionHouse.MakeItemKey(G.BaseID(key), nil, suffix) end
+  return C_AuctionHouse.MakeItemKey(G.BaseID(key))
+end
+function G.ResultMatches(row, key)
+  if G.Suffix(key) == 0 or not row or not row.itemLink then return true end
+  return G.KeyFromLink(row.itemLink) == key
+end
+function G.KeyFromItemKey(itemKey)
+  if not itemKey or not itemKey.itemID then return end
+  return G.VariantKey(itemKey.itemID, itemKey.itemSuffix)
+end
+
+-- How many fit in one stack (nil until the item's data has loaded).
+function G.MaxStack(key)
+  local stack = select(8, G.ItemInfo(key))
+  if not stack then G.RequestItem(key) end
+  return stack
+end
+
+-- Units in one item auction (not commodities). For items that don't stack, the AH's quantity
+-- field isn't a stack size, so each auction is one item. Unknown stack size: assume one, which
+-- errs toward the higher price (never makes a listing look cheaper than it is).
+function G.AuctionUnits(key, quantity)
+  local stack = G.MaxStack(key)
+  if stack and stack > 1 then return math.max(quantity or 1, 1) end
+  return 1
+end
+
+-- Show an item (or variant) in a tooltip.
+function G.SetTooltipItem(tt, key)
+  local link = key and key >= VKEY and G.db and G.db.variantLinks and G.db.variantLinks[key]
+  if link and tt.SetHyperlink then tt:SetHyperlink(link) else tt:SetItemByID(G.BaseID(key)) end
+end
+
 function G.ItemInfo(itemID)
   if not itemID then return end
+  if itemID >= VKEY then
+    local link = G.db and G.db.variantLinks and G.db.variantLinks[itemID]
+    if link then
+      local r = { GetItemInfoCompat(link) }
+      if r[1] then return unpack(r) end
+    end
+    return GetItemInfoCompat(itemID % VKEY)
+  end
   return GetItemInfoCompat(itemID)
 end
+
+-- The game drops item names from its cache now and then, so Gilded keeps its own copy of
+-- every name (and quality) it has seen: names never flicker back to "item:12345".
+local nameCache = {}
+function G.CachedName(key)
+  local c = nameCache[key]
+  if c then return c[1], c[2] end
+  local n = G.db and G.db.itemNames and G.db.itemNames[key]
+  if n then
+    local q, name = n:match("^(%d)|(.*)$")
+    if name then nameCache[key] = { name, tonumber(q) }; return name, tonumber(q) end
+  end
+end
+local function rememberName(key, name, quality)
+  local c = nameCache[key]
+  if c and c[1] == name and c[2] == quality then return end
+  nameCache[key] = { name, quality }
+  if G.db then
+    G.db.itemNames = G.db.itemNames or {}
+    G.db.itemNames[key] = (quality or 1) .. "|" .. name
+  end
+end
+G.RememberName = rememberName
 
 function G.ItemName(itemID)
   local name, _, quality = G.ItemInfo(itemID)
   if name then
-    local color = ITEM_QUALITY_COLORS and quality and ITEM_QUALITY_COLORS[quality]
-    if color and color.hex then return color.hex .. name .. "|r", name end
-    return name, name
+    rememberName(itemID, name, quality)
+  else
+    name, quality = G.CachedName(itemID)
+    if not name then
+      G.RequestItem(itemID)
+      return "item:" .. tostring(itemID), nil
+    end
   end
-  G.RequestItem(itemID)
-  return "item:" .. tostring(itemID), nil
+  local color = ITEM_QUALITY_COLORS and quality and ITEM_QUALITY_COLORS[quality]
+  if color and color.hex then return color.hex .. name .. "|r", name end
+  return name, name
 end
 
 function G.ItemIcon(itemID)
   if GetItemInfoInstantCompat then
-    local _, _, _, _, icon = GetItemInfoInstantCompat(itemID)
+    local _, _, _, _, icon = GetItemInfoInstantCompat(G.BaseID(itemID))
     if icon then return icon end
   end
   return "Interface\\Icons\\INV_Misc_QuestionMark"
@@ -218,6 +359,7 @@ end
 -- Ask the client to load item data; G fires "ITEMS_LOADED" (throttled) when some arrive.
 local pending = {}
 function G.RequestItem(itemID)
+  itemID = G.BaseID(itemID)
   if not itemID or pending[itemID] then return end
   pending[itemID] = true
   if C_Item and C_Item.RequestLoadItemDataByID then
@@ -229,8 +371,8 @@ local loadedTimer
 G:On("GET_ITEM_INFO_RECEIVED", function(itemID, success)
   if itemID then pending[itemID] = nil end
   if itemID and success then
-    local name, _, _, _, _, _, _, _, _, _, sellPrice = G.ItemInfo(itemID)
-    if name and G.db then G.db.nameToID[name:lower()] = itemID end
+    local name, _, quality, _, _, _, _, _, _, _, sellPrice = G.ItemInfo(itemID)
+    if name and G.db then G.db.nameToID[name:lower()] = itemID; rememberName(itemID, name, quality) end
     if sellPrice and G.db then G.Vendor:LearnSell(itemID, sellPrice) end
   end
   if not loadedTimer then
@@ -245,25 +387,32 @@ end)
 local loadQueue, loadQueued, loading = {}, {}, false
 G.loadTotal, G.loadDone = 0, 0
 local BATCH, INTERVAL = 40, 0.2
+local loadNames = {}
 local function pump()
   local n = 0
   while n < BATCH and #loadQueue > 0 do
     local id = table.remove(loadQueue)
     loadQueued[id] = nil
     G.loadDone = G.loadDone + 1
-    if not G.db.vendorSell[id] then
-      local name, _, _, _, _, _, _, _, _, _, sellPrice = G.ItemInfo(id)
-      if name then G.Vendor:LearnSell(id, sellPrice or 0)
+    local wantName = loadNames[id]
+    loadNames[id] = nil
+    if wantName or not G.db.vendorSell[id] then
+      local name, _, quality, _, _, _, _, _, _, _, sellPrice = G.ItemInfo(id)
+      if name then
+        G.Vendor:LearnSell(id, sellPrice or 0)
+        G.RememberName(id, name, quality)
       else G.RequestItem(id); n = n + 1 end
     end
   end
   if #loadQueue > 0 then C_Timer.After(INTERVAL, pump)
   else loading = false; C_Timer.After(1, function() G:Fire("ITEMS_LOADED") end) end
 end
-function G.QueueItemLoads(ids)
+-- names = true: load these even if their vendor price is already known (for their names)
+function G.QueueItemLoads(ids, names)
   local added = 0
   for _, id in ipairs(ids) do
-    if not loadQueued[id] and not (G.db.vendorSell[id]) then
+    if names then loadNames[id] = true end
+    if not loadQueued[id] and (names or not G.db.vendorSell[id]) then
       loadQueued[id] = true
       loadQueue[#loadQueue + 1] = id
       added = added + 1

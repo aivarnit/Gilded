@@ -11,6 +11,10 @@ local function colorMoney(v)
   if v == nil then return GRAY .. "?|r" end
   return (v >= 0 and GREEN or RED) .. G.Money(math.abs(v), true) .. "|r"
 end
+local function colorMoneyShort(v)
+  if v == nil then return GRAY .. "?|r" end
+  return (v >= 0 and GREEN or RED) .. G.MoneyShort(math.abs(v)) .. "|r"
+end
 
 local function itemCell(itemID, fallbackName)
   if not itemID then return fallbackName or "?" end
@@ -48,6 +52,30 @@ local function Button(parent, text, width, onClick)
   return b
 end
 UI.Button = Button
+
+-- A flat text button (chart range toggles etc.): gold when selected, subtle hover.
+local function FlatButton(parent, text, width, onClick)
+  local b = CreateFrame("Button", nil, parent)
+  b:SetSize(width or 40, 20)
+  local fs = b:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  fs:SetAllPoints()
+  fs:SetText(text)
+  b.label = fs
+  local hl = b:CreateTexture(nil, "HIGHLIGHT")
+  hl:SetAllPoints(); hl:SetColorTexture(1, 1, 1, 0.06)
+  local line = b:CreateTexture(nil, "ARTWORK")
+  line:SetPoint("BOTTOMLEFT", 4, 0); line:SetPoint("BOTTOMRIGHT", -4, 0); line:SetHeight(2)
+  line:SetColorTexture(0.9, 0.7, 0.13, 0.9); line:Hide()
+  b.line = line
+  function b:SetSelected(on)
+    self.line:SetShown(on)
+    self.label:SetText((on and "|cffffd100" or "|cff9d9d9d") .. text .. "|r")
+  end
+  b:SetScript("OnClick", onClick)
+  b:SetSelected(false)
+  return b
+end
+UI.FlatButton = FlatButton
 
 local function Label(parent, text, size)
   local fs = parent:CreateFontString(nil, "OVERLAY", size == "small" and "GameFontHighlightSmall" or "GameFontHighlight")
@@ -172,6 +200,9 @@ local function List(parent, columns, onClick, onEnter)
       hl:SetAllPoints(); atlasOr(hl, "auctionhouse-ui-row-highlight", 1, 0.82, 0, 0.12)
       local sel = r:CreateTexture(nil, "BACKGROUND", nil, 1)
       sel:SetAllPoints(); atlasOr(sel, "auctionhouse-ui-row-select", 1, 0.82, 0, 0.22); sel:Hide()
+      local tint = r:CreateTexture(nil, "BACKGROUND", nil, 2)
+      tint:SetAllPoints(); tint:Hide()
+      r.tint = tint
       r.sel = sel
       if i % 2 == 0 then
         local bg = r:CreateTexture(nil, "BACKGROUND")
@@ -206,7 +237,7 @@ local function List(parent, columns, onClick, onEnter)
         if not btn.data then return end
         GameTooltip:SetOwner(btn, "ANCHOR_RIGHT")
         if onEnter then onEnter(btn.data, GameTooltip)
-        elseif btn.data.itemID then GameTooltip:SetItemByID(btn.data.itemID) end
+        elseif btn.data.itemID then G.SetTooltipItem(GameTooltip, btn.data.itemID) end
         GameTooltip:Show()
       end)
       r:SetScript("OnLeave", function() GameTooltip:Hide() end)
@@ -244,6 +275,9 @@ local function List(parent, columns, onClick, onEnter)
       if d then
         for c, col in ipairs(self.columns) do r.cells[c]:SetText(col.text(d) or "") end
         r.sel:SetShown(self.selected == d)
+        local tr, tg, tb, ta
+        if self.rowTint then tr, tg, tb, ta = self.rowTint(d) end
+        if tr then r.tint:SetColorTexture(tr, tg, tb, ta or 0.12); r.tint:Show() else r.tint:Hide() end
         r:Show()
       else
         r:Hide()
@@ -291,7 +325,7 @@ function UI:Build()
   f:EnableMouse(true)
   f:RegisterForDrag("LeftButton")
   f:SetScript("OnDragStart", function(fr) if fr:IsMovable() then fr:StartMoving() end end)
-  f:SetScript("OnDragStop", f.StopMovingOrSizing)
+  f:SetScript("OnDragStop", function(fr) fr:StopMovingOrSizing(); fr.userMoved = true end)
   f:SetFrameStrata("HIGH")
   f:SetClampedToScreen(true)
   f:Hide()
@@ -396,6 +430,238 @@ function UI:Build()
     if not ok then UI:PageError(page, t[1], err) end
     self.pages[t[1]] = page
   end
+  -- search: a box at the top right, results on their own page
+  local sbTemplate = pickTemplate({ "SearchBoxTemplate", "InputBoxTemplate" })
+  local sb = CreateFrame("EditBox", "GildedSearchBox", f, sbTemplate)
+  sb:SetSize(160, 20)
+  sb:SetPoint("TOPRIGHT", f, "TOPRIGHT", -14, hasPortrait and -34 or -30)
+  sb:SetAutoFocus(false)
+  local hint = type(sb.Instructions) == "table" and sb.Instructions or nil
+  if hint then hint:SetText("Search items") end
+  -- hook (not replace) so the template's clear button and hint keep working
+  local hook = sb.HookScript and "HookScript" or "SetScript"
+  sb[hook](sb, "OnTextChanged", function(box, userInput)
+    if UI.settingSearchText then return end
+    -- clearing the box leaves the results; searching waits for Enter
+    if (box:GetText() or "") == "" and UI.current == "search" then UI:Show(UI.searchReturn or "flips") end
+  end)
+  sb:SetScript("OnEnterPressed", function(box)
+    box:ClearFocus()
+    local text = box:GetText() or ""
+    if text:gsub("%s", "") ~= "" then UI:ShowSearch(text) end
+  end)
+  sb[hook](sb, "OnEscapePressed", function(box)
+    box:ClearFocus()
+    if box:GetText() ~= "" then box:SetText("") end
+    if UI.current == "search" then UI:Show(UI.searchReturn or "flips") end
+  end)
+  self.searchBox = sb
+  local sp = CreateFrame("Frame", nil, content)
+  sp:SetAllPoints()
+  sp:Hide()
+  local okS, errS = pcall(UI.BuildSearchPage, UI, sp)
+  if not okS then UI:PageError(sp, "search", errS) end
+  self.pages.search = sp
+
+  -- the item page (chart + listings) lives in the same window, reached from any list
+  local ip = CreateFrame("Frame", nil, content)
+  ip:SetAllPoints()
+  ip:Hide()
+  local ok, err = pcall(G.ItemView.BuildPage, G.ItemView, ip)
+  if not ok then UI:PageError(ip, "item", err) end
+  self.pages.item = ip
+end
+
+-- Open the item page, remembering where we came from for Back.
+function UI:ShowItem()
+  if self.current ~= "item" then self.returnTo = self.current end
+  self:Build()
+  if not self.frame:IsShown() then self:PlaceForAH() end
+  self:Show("item")
+end
+
+-- ---------------------------------------------------------------- search
+-- Every item Gilded has a price for (your scans and the live feed), found by name, item ID
+-- or a pasted item link.
+-- The index is built once, then only grows: a new scan or feed adds its new items, and names
+-- that arrive from the game fill in the gaps. Nothing is rebuilt while you type.
+local searchIndex, searchKnown, searchMissing = {}, {}, {}
+local searchPending, searchKeysDirty = 0, true
+G:Listen("PRICES_UPDATED", function() searchKeysDirty = true end)
+
+local function nameFor(key, byID)
+  local name = G.CachedName(key)
+  if not name then
+    local n = G.ItemInfo(key)
+    if n then name = n; G.ItemName(key) end -- also remembers it
+  end
+  if not name and byID then name = byID[key] end
+  return name
+end
+
+local function addKeys()
+  searchKeysDirty = false
+  local byID
+  local function add(key)
+    if searchKnown[key] or searchMissing[key] then return end
+    if not byID then
+      byID = {}
+      for name, id in pairs(G.db.nameToID or {}) do byID[id] = name end
+    end
+    local name = nameFor(key, byID)
+    if name then
+      searchKnown[key] = true
+      searchIndex[#searchIndex + 1] = { key, name:lower() }
+    else
+      searchMissing[key] = true
+      searchPending = searchPending + 1
+    end
+  end
+  for key in pairs(G.db.prices or {}) do add(key) end
+  local s, house = _G.GildedSyncData, G.Prices:ActiveHouse()
+  local items = s and house and s.houses and s.houses[house] and s.houses[house].items
+  for key in pairs(items or {}) do add(key) end
+  -- unknown names load quietly in the background, a few at a time
+  if searchPending > 0 then
+    local ids = {}
+    for key in pairs(searchMissing) do ids[#ids + 1] = G.BaseID(key) end
+    G.QueueItemLoads(ids, true)
+  end
+end
+
+-- names that arrived: move them from missing to the index (cheap: only the missing ones)
+local lastNameRefresh = 0
+G:Listen("ITEMS_LOADED", function()
+  if searchPending == 0 then return end
+  local added = 0
+  for key in pairs(searchMissing) do
+    local name = nameFor(key)
+    if name then
+      searchMissing[key] = nil
+      searchPending = searchPending - 1
+      searchKnown[key] = true
+      searchIndex[#searchIndex + 1] = { key, name:lower() }
+      added = added + 1
+    end
+  end
+  if added > 0 and UI.current == "search" and GetTime() - lastNameRefresh > 2 then
+    lastNameRefresh = GetTime()
+    UI.pages.search:Refresh()
+  end
+end)
+
+function UI.SearchItems(query, limit)
+  query = (query or ""):lower():gsub("^%s+", ""):gsub("%s+$", "")
+  if query == "" then return {} end
+  if searchKeysDirty then addKeys() end
+  -- an item ID or a pasted link goes straight to that item
+  local direct = tonumber(query) or (query:find("item:") and G.KeyFromLink(query))
+  local out = {}
+  if direct then out[1] = { key = direct, rank = 0 } end
+  if #query < 2 and not direct then return out end
+  local words = {}
+  for w in query:gmatch("%S+") do words[#words + 1] = w end
+  for _, e in ipairs(searchIndex) do
+    if e[1] ~= direct then
+      local name, ok = e[2], true
+      for _, w in ipairs(words) do
+        if not name:find(w, 1, true) then ok = false; break end
+      end
+      if ok then
+        local rank = (name == query) and 1 or ((name:sub(1, #query) == query) and 2 or 3)
+        out[#out + 1] = { key = e[1], rank = rank, name = name }
+      end
+    end
+  end
+  table.sort(out, function(a, b)
+    if a.rank ~= b.rank then return a.rank < b.rank end
+    return (a.name or "") < (b.name or "")
+  end)
+  local n = #out
+  if limit and n > limit then for i = n, limit + 1, -1 do out[i] = nil end end
+  return out, n
+end
+
+function UI:BuildSearchPage(page)
+  local head = Label(page, "")
+  head:SetPoint("TOPLEFT", 0, 0)
+  head:SetPoint("RIGHT", page, "RIGHT", -100, 0)
+  head:SetJustifyH("LEFT")
+  head:SetWordWrap(false)
+  local back = Button(page, "Back", 80, function()
+    UI.searchBox:ClearFocus()
+    UI:Show(UI.searchReturn or "flips") -- also clears the box
+  end)
+  back:SetPoint("TOPRIGHT", 0, 4)
+  local function ago(r) return r.t and G.Ago(r.t) or "" end
+  local list = List(page, {
+    { title = "Item", width = 250, text = function(r) return itemCell(r.itemID, r.name) end, sort = function(r) return r.name or "" end },
+    { title = "Lowest", width = 90, align = "RIGHT", text = function(r) return r.min and G.MoneyShort(r.min) or GRAY .. "-|r" end, sort = function(r) return r.min end },
+    { title = "Market", width = 90, align = "RIGHT", text = function(r) return r.market and G.MoneyShort(r.market) or GRAY .. "-|r" end, sort = function(r) return r.market end },
+    { title = "Listed", width = 55, align = "RIGHT", text = function(r) return r.qty and G.Commas(r.qty) or GRAY .. "-|r" end, sort = function(r) return r.qty end },
+    { title = "Sold/day", width = 65, align = "RIGHT", text = function(r) return r.perDay and G.Prices.FmtCount(r.perDay) or GRAY .. "-|r" end, sort = function(r) return r.perDay end },
+    { title = "Vendor", width = 80, align = "RIGHT", text = function(r) return (r.vendor and r.vendor > 0) and G.MoneyShort(r.vendor) or GRAY .. "-|r" end, sort = function(r) return r.vendor end },
+    { title = "Updated", width = 70, align = "RIGHT", text = function(r) return GRAY .. ago(r) .. "|r" end, sort = function(r) return r.t end },
+  }, function(r) G.ItemView:Open(r.itemID, { source = "search" }) end, function(r, tt)
+    G.SetTooltipItem(tt, r.itemID)
+    if r.t then tt:AddLine(GRAY .. "Price from " .. (r.src == "sync" and "the live feed" or "your scan") .. ", " .. G.Ago(r.t) .. "|r") end
+    tt:AddLine(GRAY .. "Click for the price chart and listings.|r")
+  end)
+  list:SetPoint("TOPLEFT", 0, -24)
+  list:SetPoint("BOTTOMRIGHT", 0, 0)
+  list.sortCol = nil
+  self.searchList = list
+
+  function page:Refresh()
+    local q = UI.searchQuery or ""
+    local found, total = UI.SearchItems(q, 300)
+    local rows = {}
+    for _, f in ipairs(found) do
+      local p = G.Prices:Get(f.key)
+      local sales = G.Prices:Sales(f.key)
+      rows[#rows + 1] = { itemID = f.key, name = G.CachedName(f.key) or f.name, min = p and p.min, market = p and p.market, qty = p and p.qty,
+        t = p and p.t, src = p and p.src, perDay = sales and sales.perDay, vendor = G.Vendor:Sell(f.key, true) }
+    end
+    local text
+    if q:gsub("%s", "") == "" then
+      text = GRAY .. "Type an item name, item ID or paste an item link.|r"
+    elseif #rows == 0 then
+      text = "No items match \"" .. q .. "\"" .. GRAY .. (#q < 2 and "  (type at least 2 letters)" or "  (only items seen in a scan or the live feed)") .. "|r"
+    else
+      text = ("%d item%s match \"%s\""):format(total or #rows, (total or #rows) == 1 and "" or "s", q)
+        .. ((total or 0) > #rows and (GRAY .. ", showing the first " .. #rows .. "|r") or "")
+    end
+    if searchPending > 0 then text = text .. GRAY .. ("   (loading %d item names...)"):format(searchPending) .. "|r" end
+    head:SetText(text)
+    list:SetData(rows)
+  end
+end
+
+function UI:ShowSearch(query)
+  self:Build()
+  self.searchQuery = query or ""
+  if self.current ~= "search" and self.current ~= "item" then self.searchReturn = self.current end
+  if self.current ~= "search" then self:Show("search") else self.pages.search:Refresh() end
+end
+
+function UI:Back()
+  self:Show(self.returnTo or "flips")
+end
+
+-- When Gilded opens because of something in the AH, sit beside the AH (unless you've
+-- moved the window yourself, or it's shown inside the AH).
+function UI:PlaceForAH()
+  local f, ah = self.frame, _G.AuctionHouseFrame
+  if not f or f.userMoved or (G.AHTab and G.AHTab.docked) then return end
+  if not (G.Scanner.ahOpen and ah and ah:IsShown()) then return end
+  f:ClearAllPoints()
+  local right = ah:GetRight()
+  local screenW = (UIParent and UIParent:GetWidth()) or 1920
+  if right and right + (f:GetWidth() or 800) + 8 > screenW then
+    f:SetPoint("TOPRIGHT", ah, "TOPLEFT", -6, 0)
+  else
+    f:SetPoint("TOPLEFT", ah, "TOPRIGHT", 6, 0)
+  end
 end
 
 -- Use exactly what the AH's results list uses when the AH has been loaded; otherwise the
@@ -457,7 +723,7 @@ function UI:RefreshBuyBar()
     if B.actionLabel then self.buyAction:SetText(B.actionLabel) end
     self.buyCancel:Show()
   else
-    local buyable = self.current == "flips" or self.current == "ahflips" or self.current == "shop"
+    local buyable = self.current == "flips" or self.current == "ahflips" or self.current == "shop" or self.current == "item"
     if not buyable then self.buyText:SetText("")
     else self.buyText:SetText(G.Scanner.ahOpen and (GRAY .. "Click a row to buy it.|r") or (GRAY .. "Open the auction house to buy from these lists.|r")) end
     self.buyAction:Hide()
@@ -469,10 +735,17 @@ function UI:Show(name)
   self:Build()
   self.frame:Show()
   for n, p in pairs(self.pages) do p:SetShown(n == name) end
+  local tabName = (name == "item") and (self.returnTo or "flips") or name
+  if tabName == "search" then tabName = nil end
+  if name ~= "search" and name ~= "item" and self.searchBox and self.searchBox:GetText() ~= "" then
+    self.settingSearchText = true
+    self.searchBox:SetText("")
+    self.settingSearchText = false
+  end
   for n, b in pairs(self.tabButtons) do
     if self.tabTemplate and PanelTemplates_SelectTab then
-      if n == name then pcall(PanelTemplates_SelectTab, b) else pcall(PanelTemplates_DeselectTab, b) end
-    elseif n == name then b:LockHighlight() else b:UnlockHighlight() end
+      if n == tabName then pcall(PanelTemplates_SelectTab, b) else pcall(PanelTemplates_DeselectTab, b) end
+    elseif n == tabName then b:LockHighlight() else b:UnlockHighlight() end
   end
   self.current = name
   self:Refresh()
@@ -533,11 +806,11 @@ UI.builders.flips = function(page)
   local list = List(page, {
     { title = "Item", width = 150, text = function(r) return itemCell(r[1]) end, sort = function(r) return select(2, G.ItemName(r[1])) or "" end },
     { title = "Qty", width = 42, align = "RIGHT", text = function(r) return r[2] end, sort = function(r) return r[2] end },
-    { title = "AH from", width = 84, align = "RIGHT", text = function(r) return G.Money(r[3], true) end, sort = function(r) return r[3] end },
-    { title = "Vendor pays", width = 84, align = "RIGHT", text = function(r) return G.Money(r[4], true) end, sort = function(r) return r[4] end },
-    { title = "Profit each", width = 80, align = "RIGHT", text = function(r) return GREEN .. G.Money(each(r), true) .. "|r" end, sort = each },
-    { title = "Gold needed", width = 92, align = "RIGHT", text = function(r) return G.Money(r[7], true) end, sort = function(r) return r[7] end },
-    { title = "Total profit", width = 86, align = "RIGHT", text = function(r) return GREEN .. G.Money(r[5], true) .. "|r" end, sort = function(r) return r[5] end },
+    { title = "AH from", width = 84, align = "RIGHT", text = function(r) return G.MoneyShort(r[3]) end, sort = function(r) return r[3] end },
+    { title = "Vendor pays", width = 84, align = "RIGHT", text = function(r) return G.MoneyShort(r[4]) end, sort = function(r) return r[4] end },
+    { title = "Profit each", width = 80, align = "RIGHT", text = function(r) return GREEN .. G.MoneyShort(each(r)) .. "|r" end, sort = each },
+    { title = "Gold needed", width = 92, align = "RIGHT", text = function(r) return G.MoneyShort(r[7]) end, sort = function(r) return r[7] end },
+    { title = "Total profit", width = 86, align = "RIGHT", text = function(r) return GREEN .. G.MoneyShort(r[5]) .. "|r" end, sort = function(r) return r[5] end },
     { title = "Return", width = 46, align = "RIGHT", text = function(r)
         local x = roi(r)
         if not x then return GRAY .. "-|r" end
@@ -545,10 +818,15 @@ UI.builders.flips = function(page)
         return (pct >= 20 and GREEN or (pct >= 5 and "|cffffd100" or GRAY)) .. pct .. "%|r" end, sort = roi },
     { title = "Sold/day", width = 52, align = "RIGHT", text = function(r) local p = G.Prices:Get(r[1]); return (G.Prices:SalesCell(r[1], p and p.qty)) end,
       sort = function(r) return select(2, G.Prices:SalesCell(r[1], 0)) end },
-  }, function(r)
+  }, function(r, mouse)
+    if mouse == "RightButton" then
+      G.Scanner:HideFlip(r[1], true)
+      G:Print(G.ItemName(r[1]) .. " hidden from Vendor Flips. Settings > \"Show hidden vendor flips\" brings it back.")
+      return
+    end
     G.Buyer:Start(r[1], { maxUnit = r[4], reason = "flip" })
   end, function(r, tt)
-    tt:SetItemByID(r[1])
+    G.SetTooltipItem(tt, r[1])
     tt:AddLine(" ")
     tt:AddDoubleLine("Buy " .. r[2] .. " (all listed under vendor price)", G.Money(r[7]), 1, 1, 1, 1, 1, 1)
     tt:AddDoubleLine("Vendor them for", G.Money(r[4] * r[2]), 1, 1, 1, 1, 1, 1)
@@ -556,6 +834,7 @@ UI.builders.flips = function(page)
     if roi(r) then tt:AddDoubleLine("Return on gold spent", math.floor(roi(r) * 100 + 0.5) .. "%", 1, 1, 1, 1, 1, 1) end
     G.Prices:SalesLines(r[1], nil, function(a, b) tt:AddDoubleLine(a, b, 1, 1, 1, 1, 1, 1) end)
     tt:AddLine(GRAY .. "You vendor flips, so slow sales don't strand you; fast sales mean others grab them first.|r", 1, 1, 1, true)
+    tt:AddLine(GRAY .. "Right-click to hide this item (e.g. a vendor won't actually buy it).|r", 1, 1, 1, true)
     tt:AddLine(GRAY .. "Click to buy. Prices from " .. (r[6] == "sync" and "the live feed" or "your scan") .. ".|r")
   end)
   list:SetPoint("TOPLEFT", 0, -50)
@@ -619,6 +898,8 @@ UI.builders.ahflips = function(page)
       function() return F.maxDays end, function(v) F.maxDays = v; changed() end },
     { 132, function() return { { 0, "History: any" }, { 3, "History: 3+ days" }, { 7, "History: 7+ days" } } end,
       function() return F.minDays end, function(v) F.minDays = v; changed() end },
+    { 112, function() return { { 0, "Profit: any" }, { 10000, "Profit: 1g+" }, { 50000, "Profit: 5g+" }, { 100000, "Profit: 10g+" }, { 500000, "Profit: 50g+" } } end,
+      function() return F.minTotal end, function(v) F.minTotal = v; changed() end },
   }
   local prev
   for _, f in ipairs(filters) do
@@ -631,6 +912,9 @@ UI.builders.ahflips = function(page)
 
   local summary = Label(page, "")
   summary:SetPoint("TOPLEFT", 0, -56)
+  summary:SetPoint("RIGHT", page, "RIGHT", 0, 0) -- stay inside the window
+  summary:SetJustifyH("LEFT")
+  summary:SetWordWrap(false)
 
   -- r = { itemID, qty, cheapest, resale, profit, src, cost, maxBuy, refSrc, resaleNet, usual, nextListing, daysToSell, perDay, histDays, swing }
   local function each(r) return r[5] / math.max(r[2], 1) end
@@ -638,12 +922,12 @@ UI.builders.ahflips = function(page)
   local list = List(page, {
     { title = "Item", width = 150, text = function(r) return itemCell(r[1]) end, sort = function(r) return select(2, G.ItemName(r[1])) or "" end },
     { title = "Qty", width = 42, align = "RIGHT", text = function(r) return r[2] end, sort = function(r) return r[2] end },
-    { title = "Buy from", width = 84, align = "RIGHT", text = function(r) return G.Money(r[3]) end, sort = function(r) return r[3] end },
+    { title = "Buy from", width = 84, align = "RIGHT", text = function(r) return G.MoneyShort(r[3]) end, sort = function(r) return r[3] end },
     { title = "Resell at", width = 84, align = "RIGHT", text = function(r)
-        return G.Money(r[4]) .. ((r[12] and r[4] < r[11]) and (GRAY .. "^|r") or "") end, sort = function(r) return r[4] end },
-    { title = "Profit each", width = 80, align = "RIGHT", text = function(r) return GREEN .. G.Money(each(r)) .. "|r" end, sort = each },
-    { title = "Gold needed", width = 92, align = "RIGHT", text = function(r) return G.Money(r[7]) end, sort = function(r) return r[7] end },
-    { title = "Total profit", width = 86, align = "RIGHT", text = function(r) return GREEN .. G.Money(r[5]) .. "|r" end, sort = function(r) return r[5] end },
+        return G.MoneyShort(r[4]) .. ((r[12] and r[4] < r[11]) and (GRAY .. "^|r") or "") end, sort = function(r) return r[4] end },
+    { title = "Profit each", width = 80, align = "RIGHT", text = function(r) return GREEN .. G.MoneyShort(each(r)) .. "|r" end, sort = each },
+    { title = "Gold needed", width = 92, align = "RIGHT", text = function(r) return G.MoneyShort(r[7]) end, sort = function(r) return r[7] end },
+    { title = "Total profit", width = 86, align = "RIGHT", text = function(r) return GREEN .. G.MoneyShort(r[5]) .. "|r" end, sort = function(r) return r[5] end },
     { title = "Return", width = 46, align = "RIGHT", text = function(r)
         local x = roi(r)
         if not x then return GRAY .. "-|r" end
@@ -662,7 +946,7 @@ UI.builders.ahflips = function(page)
       G.ItemView:Open(r[1], { dealMax = r[8], resale = r[4], source = "ahflip" })
     end
   end, function(r, tt)
-    tt:SetItemByID(r[1])
+    G.SetTooltipItem(tt, r[1])
     tt:AddLine(" ")
     tt:AddDoubleLine("Usual price (" .. (r[15] or 0) .. " days)", G.Money(r[11]), 1, 1, 1, 1, 1, 1)
     if r[12] then tt:AddDoubleLine("Next listing that isn't a deal", G.Money(r[12]), 1, 1, 1, 1, 1, 1) end
@@ -682,12 +966,52 @@ UI.builders.ahflips = function(page)
     local r0 = G.db.lastScanResult
     status:SetText(GRAY .. (S.scanning and (S.status or "Scanning...") or ("Last scan: " .. (r0 and G.Ago(r0.t) or "none")))
       .. "   ^ = capped just under today's next listing|r")
-    local flips = S:AHFlips()
+    local flips, hidden = S:AHFlips()
     local total, need = 0, 0
     for _, r in ipairs(flips) do total = total + r[5]; need = need + (r[7] or 0) end
-    summary:SetText(("%d deals: spend %s, relist for about %s profit after the AH cut.")
-      :format(#flips, G.Money(need), GREEN .. G.Money(total) .. "|r"))
+    local text = ("%d deals: spend %s, relist for about %s profit after the AH cut.")
+      :format(#flips, G.Money(need), GREEN .. G.Money(total) .. "|r")
+    -- say what the filters are hiding, biggest first
+    local labels = { nosales = "no sales data", slowsales = "slow sellers", resell = "slow to resell",
+                     history = "short history", steady = "unsteady", dropping = "price falling", price = "over price limit", small = "under min profit" }
+    local parts, sum = {}, 0
+    for k, n in pairs(hidden or {}) do
+      if n > 0 and labels[k] then parts[#parts + 1] = { n, labels[k] }; sum = sum + n end
+    end
+    table.sort(parts, function(x, y) return x[1] > y[1] end)
+    if sum > 0 then
+      local bits = {}
+      for i = 1, math.min(3, #parts) do bits[#bits + 1] = parts[i][1] .. " " .. parts[i][2] end
+      text = text .. GRAY .. ("   Hidden %d: %s|r"):format(sum, table.concat(bits, ", "))
+    end
+    summary:SetText(text)
     list:SetData(flips)
+    if #flips == 0 then
+      local tip
+      local sd = _G.GildedSyncData
+      local feedAge = sd and sd.time and (time() - sd.time)
+      if (hidden.nosales or 0) > 0 and (not sd or feedAge > 3 * 3600) then
+        tip = (sd and ("Your live feed was last updated " .. G.Ago(sd.time) .. ", so sales speed is unknown. ")
+                  or "No live feed yet, so sales speed is unknown. ")
+          .. "Make sure the Gilded app is running (tray icon), then /reload. Or set Sells to \"any\" and Resell to \"any time\" (riskier)."
+      elseif (hidden.nosales or 0) > 0 then
+        tip = "Sales speed isn't known yet for most items. It comes from the live feed, or from two of your scans at least 15 minutes apart. Set Sells to \"any\" and Resell to \"any time\" to see these deals now (riskier)."
+      elseif (hidden.history or 0) > 0 then
+        tip = "Most items don't have enough days of price history yet. It builds up daily from your scans and the live feed. Set History to \"any\" to see them now (riskier)."
+      elseif not next(S:CurrentListings()) then
+        tip = "No scan data yet. Open the auction house and let a scan finish."
+      else
+        tip = "Nothing is listed far enough under its usual price right now. Try a smaller Deal %, or scan again later."
+      end
+      list.pager:SetText("")
+      page.emptyTip = page.emptyTip or page:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+      page.emptyTip:SetPoint("CENTER", list, "CENTER", 0, 0)
+      page.emptyTip:SetWidth(520)
+      page.emptyTip:SetText(GRAY .. tip .. "|r")
+      page.emptyTip:Show()
+    elseif page.emptyTip then
+      page.emptyTip:Hide()
+    end
   end
 end
 
@@ -723,10 +1047,10 @@ UI.builders.craft = function(page)
 
   local list = List(page, {
     { title = "Recipe", width = 186, text = function(r) return itemCell(r.out, r.name) .. (r.known and "" or (GRAY .. " (not learned)|r")) end, sort = function(r) return r.name or "" end },
-    { title = "Mat cost", width = 90, align = "RIGHT", text = function(r) return r.missing and (RED .. "missing price|r") or G.Money(r.cost, true) end, sort = function(r) return r.cost end },
-    { title = "AH (after cut)", width = 95, align = "RIGHT", text = function(r) return r.ahNet and G.Money(r.ahNet, true) or GRAY .. "-|r" end, sort = function(r) return r.ahNet end },
-    { title = "Vendor", width = 80, align = "RIGHT", text = function(r) return r.vendorValue and G.Money(r.vendorValue, true) or GRAY .. "-|r" end, sort = function(r) return r.vendorValue end },
-    { title = "Best profit", width = 95, align = "RIGHT", text = function(r) return r.missing and (GRAY .. "?|r") or colorMoney(r.best) end, sort = function(r) return (not r.missing) and r.best or nil end },
+    { title = "Mat cost", width = 90, align = "RIGHT", text = function(r) return r.missing and (RED .. "missing price|r") or G.MoneyShort(r.cost) end, sort = function(r) return r.cost end },
+    { title = "AH (after cut)", width = 95, align = "RIGHT", text = function(r) return r.ahNet and G.MoneyShort(r.ahNet) or GRAY .. "-|r" end, sort = function(r) return r.ahNet end },
+    { title = "Vendor", width = 80, align = "RIGHT", text = function(r) return r.vendorValue and G.MoneyShort(r.vendorValue) or GRAY .. "-|r" end, sort = function(r) return r.vendorValue end },
+    { title = "Best profit", width = 95, align = "RIGHT", text = function(r) return r.missing and (GRAY .. "?|r") or colorMoneyShort(r.best) end, sort = function(r) return (not r.missing) and r.best or nil end },
     { title = "Sell to", width = 50, text = function(r) return r.via or "" end },
     { title = "Listed", width = 44, align = "RIGHT", text = function(r) local p = G.Prices:Get(r.out); return p and p.qty or GRAY .. "-|r" end,
       sort = function(r) local p = G.Prices:Get(r.out); return p and p.qty end },
@@ -786,8 +1110,8 @@ UI.builders.shop = function(page)
     { title = "Item", width = 240, text = function(r) return itemCell(r.itemID) end, sort = function(r) return select(2, G.ItemName(r.itemID)) or "" end },
     { title = "Need", width = 50, align = "RIGHT", text = function(r) return r.need == 0 and (GREEN .. "done|r") or r.need end, sort = function(r) return r.need end },
     { title = "Have", width = 50, align = "RIGHT", text = function(r) return r.have end, sort = function(r) return r.have end },
-    { title = "Each", width = 90, align = "RIGHT", text = function(r) return G.Money(r.unit, true) end, sort = function(r) return r.unit end },
-    { title = "Total", width = 100, align = "RIGHT", text = function(r) return G.Money(r.total, true) end, sort = function(r) return r.total end },
+    { title = "Each", width = 90, align = "RIGHT", text = function(r) return G.MoneyShort(r.unit) end, sort = function(r) return r.unit end },
+    { title = "Total", width = 100, align = "RIGHT", text = function(r) return G.MoneyShort(r.total) end, sort = function(r) return r.total end },
     { title = "Buy from", width = 70, text = function(r) return r.src == "vendor" and GOLD .. "Vendor|r" or (r.src == "ah" and "AH" or GRAY .. "?|r") end },
   }, function(r, mouse)
     if mouse == "RightButton" then G.db.shopping[r.itemID] = nil; G:Fire("SHOPPING_UPDATED") return end
@@ -838,14 +1162,14 @@ UI.builders.ledger = function(page)
     { title = "Type", width = 80, text = function(e) return G.Ledger.KIND_LABEL[e.kind] or e.kind end, sort = function(e) return e.kind end },
     { title = "Item", width = 240, text = function(e) return itemCell(e.item, e.name) end, sort = function(e) return e.name or "" end },
     { title = "Qty", width = 40, align = "RIGHT", text = function(e) return e.qty end, sort = function(e) return e.qty end },
-    { title = "Amount", width = 100, align = "RIGHT", text = function(e) return colorMoney(G.Ledger.INCOME[e.kind] and e.amount or -e.amount) end, sort = function(e) return G.Ledger.INCOME[e.kind] and e.amount or -e.amount end },
+    { title = "Amount", width = 100, align = "RIGHT", text = function(e) return colorMoneyShort(G.Ledger.INCOME[e.kind] and e.amount or -e.amount) end, sort = function(e) return G.Ledger.INCOME[e.kind] and e.amount or -e.amount end },
     { title = "Character", width = 110, text = function(e) return GRAY .. (e.char or ""):gsub("%-.*", "") .. "|r" end, sort = function(e) return e.char or "" end },
   }
   local itemCols = {
     { title = "Item", width = 240, text = function(r) return itemCell(r.item, r.name) end, sort = function(r) return r.name or "" end },
-    { title = "Sold", width = 110, align = "RIGHT", text = function(r) return G.Money(r.sold, true) .. GRAY .. " (" .. r.soldQty .. ")|r" end, sort = function(r) return r.sold end },
-    { title = "Bought", width = 110, align = "RIGHT", text = function(r) return G.Money(r.bought, true) .. GRAY .. " (" .. r.boughtQty .. ")|r" end, sort = function(r) return r.bought end },
-    { title = "Profit", width = 110, align = "RIGHT", text = function(r) return colorMoney(r.profit) end, sort = function(r) return r.profit end },
+    { title = "Sold", width = 110, align = "RIGHT", text = function(r) return G.MoneyShort(r.sold) .. GRAY .. " (" .. r.soldQty .. ")|r" end, sort = function(r) return r.sold end },
+    { title = "Bought", width = 110, align = "RIGHT", text = function(r) return G.MoneyShort(r.bought) .. GRAY .. " (" .. r.boughtQty .. ")|r" end, sort = function(r) return r.bought end },
+    { title = "Profit", width = 110, align = "RIGHT", text = function(r) return colorMoneyShort(r.profit) end, sort = function(r) return r.profit end },
   }
   local txList = List(page, txCols)
   txList:SetPoint("TOPLEFT", 0, -64); txList:SetPoint("BOTTOMRIGHT", 0, 0)
@@ -934,6 +1258,11 @@ UI.builders.settings = function(page)
     return { { 1, "Show all" }, { 100, "1 silver" }, { 1000, "10 silver" }, { 5000, "50 silver" }, { 10000, "1 gold" } }
   end, function() return S.minFlipProfit end, function(v) S.minFlipProfit = v; G:Fire("PRICES_UPDATED") end))
 
+  local unhide = Button(page, "Show hidden vendor flips", 190, function()
+    G.Scanner:UnhideAllFlips()
+    G:Print("hidden vendor flips are shown again.")
+  end)
+  unhide:SetPoint("TOPRIGHT", page, "TOPRIGHT", 0, y)
   local iv = Check(page, "Open Gilded's price chart when I pick an item in the auction house", function() return S.itemView end, function(v) S.itemView = v end)
   iv:SetPoint("TOPLEFT", 0, y); y = y - 28
   local auto = Check(page, "Full scan automatically when I open the auction house (max once per 15 min)", function() return S.autoScan end, function(v) S.autoScan = v end)

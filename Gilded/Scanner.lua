@@ -84,14 +84,15 @@ function S:Process()
     while i < stop do
       local ok, name, _, count, _, _, _, _, _, _, buyout, _, _, _, _, _, _, itemID = pcall(C_AuctionHouse.GetReplicateItemInfo, i)
       if not ok then name, count, buyout, itemID = nil, nil, nil, nil end
-      if not itemID and C_AuctionHouse.GetReplicateItemLink then
-        itemID = G.IDFromLink(C_AuctionHouse.GetReplicateItemLink(i))
-      end
+      -- the link tells random-enchantment variants apart ("of the Bear" vs "of the Eagle")
+      local link = C_AuctionHouse.GetReplicateItemLink and C_AuctionHouse.GetReplicateItemLink(i)
+      local key = link and G.KeyFromLink(link)
+      if key and (not itemID or G.BaseID(key) == itemID) then itemID = key end
       if itemID and buyout and buyout > 0 and count and count > 0 then
         local list = byItem[itemID]
         if not list then list = {}; byItem[itemID] = list end
         list[#list + 1] = { buyout / count, count }
-        if name and name ~= "" then names[name:lower()] = itemID end
+        if name and name ~= "" and itemID == G.BaseID(itemID) then names[name:lower()] = itemID end
       end
       i = i + 1
     end
@@ -182,7 +183,7 @@ function S:Flips()
   if useScan and not (G.settings.source == "sync" or (G.settings.source == "auto" and syncFresher)) then
     for itemID, listings in pairs(source) do
       local vendor = G.db.vendorSell[itemID] or G.Vendor:Sell(itemID, true)
-      if vendor and vendor > 0 then
+      if vendor and vendor > 0 and not S:IsFlipHidden(itemID) then
         local qty, profit, cheapest, cost = 0, 0, nil, 0
         for j = 1, #listings do
           local unit, n = listings[j][1], listings[j][2]
@@ -204,13 +205,35 @@ function S:Flips()
     for itemID, row in pairs(items) do
       local fq, fp = row[4], row[5]
       local vendor = G.Vendor:Sell(itemID)
-      if fq and fq > 0 and fp and fp >= minProfit and vendor then
+      if fq and fq > 0 and fp and fp >= minProfit and vendor and not S:IsFlipHidden(itemID) then
         out[#out + 1] = { itemID, fq, row[1], vendor, fp, "sync", vendor * fq - fp }
       end
     end
   end
   table.sort(out, function(a, b) return a[5] > b[5] end)
   return out
+end
+
+-- ---------------------------------------------------------------- vendor flip hide list
+-- Items whose data shows a vendor price but that Forever's vendors won't actually buy.
+-- Right-click a row on Vendor Flips to add more; Settings can bring them all back.
+S.NEVER_VENDORABLE = {
+  [5530] = true, -- Blinding Powder
+}
+function S:IsFlipHidden(itemID)
+  local hidden = G.db.flipHidden
+  if hidden and hidden[itemID] ~= nil then return hidden[itemID] end
+  return S.NEVER_VENDORABLE[itemID] == true
+end
+function S:HideFlip(itemID, hide)
+  G.db.flipHidden = G.db.flipHidden or {}
+  G.db.flipHidden[itemID] = hide and true or false
+  G:Fire("PRICES_UPDATED")
+end
+function S:UnhideAllFlips()
+  G.db.flipHidden = {}
+  for id in pairs(S.NEVER_VENDORABLE) do G.db.flipHidden[id] = false end
+  G:Fire("PRICES_UPDATED")
 end
 
 -- ---------------------------------------------------------------- auction house flips
@@ -234,24 +257,30 @@ function S:CurrentListings()
   return source
 end
 
+-- A real flip is a few cheap listings while most of the stock still sits near the usual
+-- price. When the whole market has moved down (today's market value is already well under
+-- usual) or the cheap stock is a big share of everything listed, the price is falling:
+-- you'd be buying into a drop, not a mistake.
+function S.PriceDropping(itemID, usual, disc, dealUnits)
+  local p = G.Prices:Get(itemID)
+  if not p then return false end
+  local market, listed = p.market, p.qty
+  if market and market > 0 and market <= usual * (1 - disc / 2) then return true end
+  if listed and listed > 0 and dealUnits >= listed * 0.3 then return true end
+  return false
+end
+
+-- Returns rows, plus a count of deals each filter hid (so an empty list can say why).
 function S:AHFlips()
   local out = {}
+  local hidden = { history = 0, steady = 0, dropping = 0, nosales = 0, slowsales = 0, price = 0, resell = 0, small = 0 }
   local F = G.settings.ahf or {}
   local disc = F.disc or 0.30
   local cut = G.settings.ahCut or 0.05
   local minProfit = G.settings.minFlipProfit or 0
   for itemID, listings in pairs(self:CurrentListings()) do
     local usual, refSrc, histDays, swing = G.Prices:Reference(itemID)
-    local ok = usual and usual > 0
-    if ok and (F.minDays or 0) > 0 and (refSrc ~= "history" or (histDays or 0) < F.minDays) then ok = false end
-    if ok and F.steady and swing and swing > 2 then ok = false end
-    local perDay
-    if ok and (F.minSales or 0) > 0 then
-      local sales = G.Prices:Sales(itemID)
-      perDay = sales and sales.perDay
-      if not perDay or perDay < F.minSales then ok = false end
-    end
-    if ok then
+    if usual and usual > 0 then
       table.sort(listings, function(x, y) return x[1] < y[1] end)
       local maxBuy = usual * (1 - disc)
       -- what you could really sell for: just under the first listing that isn't a deal
@@ -262,24 +291,46 @@ function S:AHFlips()
       local resale = usual
       if nextListing and nextListing - 1 < resale then resale = nextListing - 1 end
       local resaleNet = resale * (1 - cut)
+      -- the deal itself, before filters (the price cap is a filter too)
       local qty, cost, profit, cheapest = 0, 0, 0, nil
+      local anyDeal, overCap, dealUnits = false, false, 0
       for j = 1, #listings do
         local unit, n = listings[j][1], listings[j][2]
         if unit > maxBuy then break end
-        if unit < resaleNet and ((F.maxPrice or 0) == 0 or unit <= F.maxPrice) then
-          qty = qty + n
-          cost = cost + unit * n
-          profit = profit + (resaleNet - unit) * n
-          cheapest = cheapest and math.min(cheapest, unit) or unit
+        if unit < resaleNet and (resaleNet - unit) * n > 0 then
+          anyDeal = true
+          dealUnits = dealUnits + n
+          if (F.maxPrice or 0) == 0 or unit <= F.maxPrice then
+            qty = qty + n
+            cost = cost + unit * n
+            profit = profit + (resaleNet - unit) * n
+            cheapest = cheapest and math.min(cheapest, unit) or unit
+          else
+            overCap = true
+          end
         end
       end
-      if qty > 0 and profit >= minProfit then
-        if not perDay then
-          local sales = G.Prices:Sales(itemID)
-          perDay = sales and sales.perDay
+      if anyDeal then
+        local reason
+        if (F.minDays or 0) > 0 and (refSrc ~= "history" or (histDays or 0) < F.minDays) then reason = "history"
+        elseif F.steady and swing and swing > 2 then reason = "steady"
+        elseif F.steady and S.PriceDropping(itemID, usual, disc, dealUnits) then reason = "dropping"
+        elseif qty == 0 and overCap then reason = "price"
+        end
+        local sales = G.Prices:Sales(itemID)
+        local perDay = sales and sales.perDay
+        if not reason and (F.minSales or 0) > 0 then
+          if not perDay then reason = "nosales" elseif perDay < F.minSales then reason = "slowsales" end
         end
         local daysToSell = (perDay and perDay > 0) and (qty / perDay) or nil
-        if not ((F.maxDays or 0) > 0 and (not daysToSell or daysToSell > F.maxDays)) then
+        if not reason and (F.maxDays or 0) > 0 then
+          if not perDay then reason = "nosales" elseif not daysToSell or daysToSell > F.maxDays then reason = "resell" end
+        end
+        if not reason and (qty == 0 or profit < minProfit) then reason = "skip" end
+        if not reason and profit < (F.minTotal or 0) then reason = "small" end
+        if reason then
+          if hidden[reason] then hidden[reason] = hidden[reason] + 1 end
+        else
           out[#out + 1] = { itemID, qty, cheapest, resale, profit, "scan", cost, maxBuy, refSrc, resaleNet,
                             usual, nextListing, daysToSell, perDay, histDays, swing }
         end
@@ -287,7 +338,7 @@ function S:AHFlips()
     end
   end
   table.sort(out, function(x, y) return x[5] > y[5] end)
-  return out
+  return out, hidden
 end
 
 -- Per item and price, how many units disappeared between two scans. A stack that shrank

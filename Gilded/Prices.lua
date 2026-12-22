@@ -229,7 +229,10 @@ function P:Reference(itemID)
       table.sort(vals)
       local mid = math.floor((#vals + 1) / 2)
       local med = (#vals % 2 == 1) and vals[mid] or (vals[mid] + vals[mid + 1]) / 2
-      local swing = vals[1] > 0 and (vals[#vals] / vals[1]) or math.huge
+      -- how much the price moves on a typical day: a typical high day (75th percentile)
+      -- over a typical low day (25th), so one odd spike or dip doesn't count
+      local function q(f) return vals[math.max(1, math.min(#vals, math.floor(f * (#vals - 1) + 1.5)))] end
+      local swing = q(0.25) > 0 and (q(0.75) / q(0.25)) or math.huge
       if #vals >= 2 then return math.floor(med + 0.5), "history", #vals, swing end
     end
   end
@@ -238,20 +241,28 @@ function P:Reference(itemID)
 end
 
 -- Days of history for an item: { {day, low, market, open, close, high, listed}, ... } sorted
+-- Candles read like a trading chart: each day opens where the day before closed, so the body
+-- shows how far the price moved since yesterday (green up, red down). The wick is the day's
+-- full range of lowest-listing prices. Close = the last lowest listing seen that day.
 function P:Candles(itemID, days)
   local h = G.db.history[itemID]
   local out = {}
   if not h then return out end
   local first = G.Day() - (days or 30) + 1
-  for day, c in pairs(h) do
-    if day >= first then
-      local low, market = c[1], c[2] or c[1]
-      local open, close = c[3] or low, c[4] or low
-      local high = c[5] or math.max(low, open, close)
-      out[#out + 1] = { day, low, market, open, close, high, c[6] }
-    end
+  local all = {}
+  for day in pairs(h) do all[#all + 1] = day end
+  table.sort(all)
+  local prevClose
+  for _, day in ipairs(all) do
+    local c = h[day]
+    local low, market = c[1], c[2] or c[1]
+    local close = c[4] or low
+    local open = prevClose or c[3] or close
+    local high = math.max(c[5] or low, open, close)
+    low = math.min(low, open, close)
+    if day >= first then out[#out + 1] = { day, low, market, open, close, high, c[6] } end
+    prevClose = close
   end
-  table.sort(out, function(a, b) return a[1] < b[1] end)
   return out
 end
 
@@ -284,6 +295,14 @@ function P:Sales(itemID)
       salesOut.hours, salesOut.src = math.min(hours, 24), "feed"
       return salesOut
     end
+  elseif s and house and not s.salesSince and self:FeedHasSales(house) then
+    -- Older Gilded apps copy the feed's sales numbers but not when tracking began.
+    -- The feed has run far longer than a day, so treat them as full 24-hour counts.
+    local row = s.houses[house].items[itemID]
+    salesOut.perHour = row and row[6] or 0
+    salesOut.perDay = row and row[7] or 0
+    salesOut.hours, salesOut.src = 24, "feed"
+    return salesOut
   end
   local samples = G.db.sales and G.db.sales[itemID]
   if samples and #samples > 0 then
@@ -296,6 +315,26 @@ function P:Sales(itemID)
       return salesOut
     end
   end
+end
+
+-- Does this house's feed data carry real sales counts?
+local salesCheck = {}
+function P:FeedHasSales(house)
+  local s = _G.GildedSyncData
+  if not s then return false end
+  local key = tostring(s.time) .. ":" .. tostring(house)
+  if salesCheck[key] == nil then
+    local found = false
+    local items = s.houses[house] and s.houses[house].items
+    if items then
+      -- columns present but every count zero = tracking just (re)started, not "nothing sells"
+      for _, row in pairs(items) do
+        if (row[7] or 0) > 0 then found = true; break end
+      end
+    end
+    salesCheck[key] = found
+  end
+  return salesCheck[key]
 end
 
 -- Days the current listings would last at this sales speed (nil = unknown, math.huge = none sell)

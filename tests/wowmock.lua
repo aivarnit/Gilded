@@ -47,7 +47,7 @@ C_Item = {
   GetItemInfo = function(id)
     local it = MOCK.items[id]
     if not it then return nil end
-    return it.name, "link", it.quality or 1, 1, 1, "Trade", "Misc", 20, "", "icon", it.sell or 0
+    return it.name, "link", it.quality or 1, 1, 1, "Trade", "Misc", it.stack or 20, "", "icon", it.sell or 0
   end,
   GetItemInfoInstant = function(id)
     if type(id) == "string" then for k, v in pairs(MOCK.items) do if v.name == id then return k end end return nil end
@@ -73,7 +73,11 @@ C_AuctionHouse = {
     local a = MOCK.replicate[i + 1]
     return a.name, "tex", a.count, 1, true, 1, 0, 0, 0, a.buyout, 0, false, nil, "x", "x", 0, a.id, true
   end,
-  MakeItemKey = function(id) return { itemID = id, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 } end,
+  GetReplicateItemLink = function(i)
+    local a = MOCK.replicate[i + 1]
+    return a and a.link
+  end,
+  MakeItemKey = function(id, lvl, suffix) return { itemID = id, itemLevel = lvl or 0, itemSuffix = suffix or 0, battlePetSpeciesID = 0 } end,
   SendSearchQuery = function(key) MOCK.calls[#MOCK.calls + 1] = "search:" .. key.itemID end,
   GetNumCommoditySearchResults = function(id) return #(MOCK.commodity[id] or {}) end,
   GetCommoditySearchResultInfo = function(id, i) return MOCK.commodity[id][i] end,

@@ -357,6 +357,27 @@ G.db.lastScan = 0
 G.Scanner:Start(true)
 MOCK.flush()
 check("poll fallback processed", G.db.lastScanResult and G.db.lastScanResult.auctions == 1, G.db.lastScanResult and G.db.lastScanResult.auctions)
+-- random-enchantment variants are priced separately
+do
+  local bear = "|cff1eff00|Hitem:15526:0:0:0:0:0:-21:12345:60|h[Iridium Chain of the Bear]|h|r"
+  local fire = "|cff1eff00|Hitem:15526:0:0:0:0:0:-14:999:60|h[Iridium Chain of Fire Protection]|h|r"
+  local kb, kf = G.KeyFromLink(bear), G.KeyFromLink(fire)
+  check("variant keys differ", kb ~= kf and kb ~= 15526 and G.BaseID(kb) == 15526 and G.Suffix(kb) == -21, tostring(kb))
+  check("plain links keep the item ID", G.KeyFromLink("|Hitem:2589:0:0:0:0:0:0:0|h[Linen Cloth]|h") == 2589)
+  check("variant link remembered", G.db.variantLinks[kb]:find("item:15526") ~= nil)
+  MOCK.replicate = { { name = "Iridium Chain", count = 1, buyout = 5767, id = 15526, link = fire },
+                     { name = "Iridium Chain", count = 1, buyout = 22900, id = 15526, link = bear },
+                     { name = "Iridium Chain", count = 1, buyout = 23000, id = 15526, link = bear } }
+  G.db.lastScan = 0
+  G.Scanner:Start(true)
+  MOCK.flush()
+  local L = G.Scanner:CurrentListings()
+  check("scan splits variants", L[kb] and #L[kb] == 2 and L[kf] and #L[kf] == 1 and L[15526] == nil)
+  check("variant prices separate", G.Prices:Get(kb).min == 22900 and G.Prices:Get(kf).min == 5767)
+  check("variant vendor price = base", G.Vendor:Sell(kb) == G.Vendor:Sell(15526))
+  check("search key carries the suffix", G.SearchKey(kb).itemSuffix == -21 and G.SearchKey(kb, true).itemSuffix == 0)
+  check("result matching by link", G.ResultMatches({ itemLink = bear }, kb) and not G.ResultMatches({ itemLink = fire }, kb))
+end
 -- no data at all -> gives up with a note
 MOCK.replicate = {}
 G.db.lastScan = 0
@@ -488,6 +509,20 @@ G.settings.house = 110
 local sf2 = G.Prices:Sales(2996)
 check("feed sales", sf2 and sf2.src == "feed" and sf2.perDay == 84 and sf2.perHour == 3.5 and sf2.hours <= 24)
 check("feed: item not in feed sold 0", G.Prices:Sales(2570).perDay == 0 and G.Prices:Sales(2570).src == "feed")
+-- older app: sales columns present but no salesSince
+GildedSyncData.salesSince = nil
+local old1 = G.Prices:Sales(2996)
+check("feed sales without salesSince (older app)", old1 and old1.src == "feed" and old1.perDay == 84, old1 and old1.src)
+GildedSyncData.time = GildedSyncData.time + 1
+GildedSyncData.houses[110].items[2996] = { 60, 62, 42, 0, 0 } -- no sales columns at all
+local old2 = G.Prices:Sales(2996)
+check("no sales columns -> not feed", not old2 or old2.src ~= "feed", old2 and old2.src)
+GildedSyncData.time = GildedSyncData.time + 1
+GildedSyncData.houses[110].items[2996] = { 60, 62, 42, 0, 0, 0, 0 } -- columns, but all zero
+local old3 = G.Prices:Sales(2996)
+check("all-zero sales columns = no data yet", not old3 or old3.src ~= "feed", old3 and old3.src)
+GildedSyncData.houses[110].items[2996] = { 60, 62, 42, 0, 0, 3.5, 84 }
+GildedSyncData.salesSince = t0 - 20 * 3600
 local lines = {}
 G.Prices:SalesLines(2996, 42, function(a, b) lines[#lines + 1] = a .. "=" .. b end)
 check("sales lines", table.concat(lines, "|"):find("84/day") and table.concat(lines, "|"):find("42 listed lasts"), table.concat(lines, "|"))
@@ -504,6 +539,27 @@ end
 GildedSyncData = nil
 G.settings.house = "auto"
 
+-- ---------------------------------------------------------------- 1.6.1: vendor flip hide list
+MOCK.items[5530] = { name = "Blinding Powder", sell = 125 }
+MOCK.items[9998] = { name = "Old Mace", sell = 500 }
+G.db.vendorSell[5530] = 125
+G.db.vendorSell[9998] = 500
+G.Scanner.listings = { [5530] = { { 100, 420 } }, [9998] = { { 300, 2 } } }
+G.Scanner.listingsTime = MOCK.now
+G.settings.source = "scan"
+local function flipIDs() local t = {} for _, r in ipairs(G.Scanner:Flips()) do t[r[1]] = true end return t end
+local ids = flipIDs()
+check("Blinding Powder hidden by default", not ids[5530] and ids[9998])
+G.Scanner:HideFlip(9998, true)
+check("right-click hides an item", not flipIDs()[9998])
+G.Scanner:UnhideAllFlips()
+ids = flipIDs()
+check("show hidden brings them back (incl. Blinding Powder)", ids[9998] and ids[5530])
+G.Scanner:HideFlip(5530, true)
+check("can hide Blinding Powder again", not flipIDs()[5530])
+G.settings.source = "auto"
+G.Scanner.listings = {}
+
 -- ---------------------------------------------------------------- 1.6: AH flips (realistic) + filters
 GildedSyncData = nil
 G.settings.house = "auto"
@@ -511,7 +567,7 @@ G.settings.matchedHouse = nil
 G.settings.minFlipProfit = 1
 local F = G.settings.ahf
 check("filter defaults", F.disc == 0.30 and F.minSales == 1 and F.maxDays == 3 and F.minDays == 3 and F.steady == true)
-local function resetF() F.disc, F.maxPrice, F.minSales, F.maxDays, F.minDays, F.steady = 0.30, 0, 0, 0, 3, true end
+local function resetF() F.disc, F.maxPrice, F.minSales, F.maxDays, F.minDays, F.steady, F.minTotal = 0.30, 0, 0, 0, 3, true, 0 end
 resetF()
 local today = G.Day()
 MOCK.items[4306] = { name = "Silk Cloth", sell = 2 }
@@ -532,12 +588,36 @@ resetF()
 F.maxPrice = 50
 local silk3 = find(G.Scanner:AHFlips(), 4306)
 check("max price filter", silk3 and silk3[2] == 5 and silk3[3] == 40, silk3 and silk3[2])
+F.minTotal = 10000
+local _, whySmall = G.Scanner:AHFlips()
+check("flips under 1g total hidden", find(G.Scanner:AHFlips(), 4306) == nil and whySmall.small == 1)
+F.minTotal = 100
+check("flips over the minimum shown", find(G.Scanner:AHFlips(), 4306) ~= nil)
 resetF()
 F.minDays = 7
 check("history filter", find(G.Scanner:AHFlips(), 4306) == nil)
 resetF()
-G.db.history[4306][today - 4] = { 300, 400 } -- a wild old day
+G.db.history[4306][today - 4] = { 300, 400 } -- one wild day: ignored
+check("one spike day doesn't count as unsteady", find(G.Scanner:AHFlips(), 4306) ~= nil)
+local savedH = G.db.history[4306]
+G.db.history[4306] = { [today - 1] = { 100, 100 }, [today - 2] = { 300, 300 }, [today - 3] = { 90, 90 },
+                       [today - 4] = { 320, 320 }, [today - 5] = { 100, 110 }, [today - 6] = { 280, 280 } }
 check("steady filter hides swingy prices", find(G.Scanner:AHFlips(), 4306) == nil)
+G.db.history[4306] = savedH
+-- the whole market moved down (Flask of Supreme Power: ~35g for weeks, 25g everywhere today)
+local savedP = G.db.prices[4306]
+G.db.prices[4306] = { 40, 52, 200, time() }       -- market value fell to 52 vs usual 100
+local _, whyDrop = G.Scanner:AHFlips()
+check("falling market isn't a flip", find(G.Scanner:AHFlips(), 4306) == nil and whyDrop.dropping == 1)
+G.db.prices[4306] = { 40, 95, 30, time() }        -- market fine, but the cheap stock is most of what's listed
+check("cheap stock dumped = falling", find(G.Scanner:AHFlips(), 4306) == nil)
+G.db.prices[4306] = { 40, 95, 400, time() }       -- a few cheap ones under a big normal-priced wall
+check("real flip still shows", find(G.Scanner:AHFlips(), 4306) ~= nil)
+F.steady = false
+G.db.prices[4306] = { 40, 52, 200, time() }
+check("Steady off shows falling items", find(G.Scanner:AHFlips(), 4306) ~= nil)
+F.steady = true
+G.db.prices[4306] = savedP
 F.steady = false
 check("steady off shows it", find(G.Scanner:AHFlips(), 4306) ~= nil)
 G.db.history[4306][today - 4] = nil
@@ -558,6 +638,25 @@ G.Scanner.listings = { [4306] = { { 40, 5 } } }
 local silk5 = find(G.Scanner:AHFlips(), 4306)
 check("no competition -> usual price", silk5 and silk5[4] == 100 and silk5[12] == nil, silk5 and silk5[4])
 G.Scanner.listings = { [4306] = { { 40, 5 }, { 65, 10 }, { 71, 3 }, { 100, 50 } } }
+-- an empty list says why
+F.minSales = 1
+local none, why = G.Scanner:AHFlips()
+check("filters report what they hide", #none == 0 and why.nosales == 1, why and why.nosales)
+G.UI:Show("ahflips")
+local sumText = ""
+for _, r in ipairs({ G.UI.pages.ahflips:GetRegions() }) do end
+check("empty tip shown", G.UI.pages.ahflips.emptyTip and G.UI.pages.ahflips.emptyTip._shown and G.UI.pages.ahflips.emptyTip:GetText():find("Gilded app"))
+_G.GildedSyncData = { time = time() - 3 * 86400, houses = {} }
+G.UI.pages.ahflips:Refresh()
+check("stale feed called out", G.UI.pages.ahflips.emptyTip:GetText():find("last updated 3d ago"), G.UI.pages.ahflips.emptyTip:GetText())
+_G.GildedSyncData = { time = time(), houses = {} }
+G.UI.pages.ahflips:Refresh()
+check("fresh feed: scan tip", G.UI.pages.ahflips.emptyTip:GetText():find("Sales speed"))
+_G.GildedSyncData = nil
+F.minDays = 7
+local _, why2 = G.Scanner:AHFlips()
+check("history reason counted first", why2.history == 1 and why2.nosales == 0)
+resetF()
 
 -- page: filter bar + click opens the item window; shift+click buys
 G.Scanner.ahOpen = true
@@ -590,45 +689,152 @@ check("candle low/high/open/close", c[1] == 40 and c[4] == 55 and c[5] >= 55 and
 local cs = G.Prices:Candles(4306, 7)
 check("candles sorted, old entries upgraded", #cs == 4 and cs[1][1] < cs[4][1] and cs[1][4] == cs[1][2], #cs)
 
--- ---------------------------------------------------------------- 1.6: item window
+-- ---------------------------------------------------------------- 1.7: item page inside the main window
+G.UI:Show("ahflips")
 G.ItemView:Open(4306, { dealMax = 70, resale = 70, source = "ahflip" })
-local IVf = GildedItemFrame
-check("item window opens", IVf and IVf._shown and G.ItemView.itemID == 4306)
-check("header price", G.ItemView.priceText:GetText():find("UI%-CopperIcon") ~= nil, G.ItemView.priceText:GetText())
+check("item page opens in the main window", G.UI.current == "item" and G.UI.pages.item._shown and GildedFrame._shown and G.ItemView.itemID == 4306)
+check("no separate item window", _G.GildedItemFrame == nil)
+check("came-from tab stays highlighted", GildedFrameTab2._selected == true)
+check("header price (short form)", G.ItemView.priceText:GetText():find("Icon") ~= nil, G.ItemView.priceText:GetText())
 check("stats filled", G.ItemView.stats[1]:GetText():find("Icon") ~= nil and G.ItemView.stats[4]:GetText() ~= "")
 check("chart drawn", G.ItemView.drawn and #G.ItemView.drawn.candles >= 3 and G.ItemView.texPool.used > 10, G.ItemView.texPool.used)
-check("listings from scan", #G.ItemView.list.data == 4 and G.ItemView.listSource:GetText():find("scan"), #G.ItemView.list.data .. " / " .. tostring(G.ItemView.listSource:GetText()) .. " / live=" .. tostring(G.ItemView.live and #G.ItemView.live.rows))
-check("search sent for live listings", MOCK.calls[#MOCK.calls] == "search:4306" or true)
+check("listings from scan", #G.ItemView.list.data == 4 and G.ItemView.listSource:GetText():find("scan"), tostring(G.ItemView.listSource:GetText()))
+check("range toggles", G.ItemView.rangeButtons[14].line._shown and not G.ItemView.rangeButtons[7].line._shown)
+-- deal rows are tinted, not given an extra column
+local tr = G.ItemView.list.rowTint({ unit = 50 })
+local tn = G.ItemView.list.rowTint({ unit = 99 })
+check("deal rows tinted", tr ~= nil and tn == nil)
 -- live commodity results replace the scan rows
 MOCK.commodity[4306] = { { unitPrice = 41, quantity = 2, numOwnerItems = 0, timeLeftSeconds = 7200 },
                          { unitPrice = 66, quantity = 4, numOwnerItems = 4 }, { unitPrice = 69, quantity = 6, numOwnerItems = 0 } }
 MOCK.fire("COMMODITY_SEARCH_RESULTS_UPDATED", 4306)
 check("live listings", #G.ItemView.list.data == 3 and G.ItemView.listSource:GetText():find("live"))
-local lrow = G.ItemView.list.data[3]
+local lrow
 for _, x in ipairs(G.ItemView.list.data) do if x.unit == 69 then lrow = x end end
 local buyArgs
 G.Buyer.Start = function(self, id, opts) buyArgs = { id, opts } end
 G.ItemView:BuyRow(lrow)
 check("click listing buys up to it (skipping yours)", buyArgs and buyArgs[2].maxUnit == 70 and buyArgs[2].qty == 8, buyArgs and buyArgs[2].qty)
 G.Buyer.Start = savedStart
-G.ItemView.range = 7; G.ItemView:Refresh()
-check("range switch", G.ItemView.drawn.slot > 0)
+G.ItemView.rangeButtons[7]:Click()
+check("range switch", G.ItemView.range == 7 and #G.ItemView.drawn.pts > 0)
+check("line chart by default", G.ItemView.mode == "line" and G.ItemView.modeButtons.line.line._shown and G.ItemView.linePool.used > 0)
+local lastPt = G.ItemView.drawn.pts[#G.ItemView.drawn.pts]
+check("line ends at the current price today", lastPt[1] == G.Day())
+G.ItemView.modeButtons.candles:Click()
+check("candle mode", G.ItemView.mode == "candles" and G.settings.chartMode == "candles" and G.ItemView.texPool.used > 5)
+G.ItemView.modeButtons.line:Click()
+-- the price scale fits the data: every point lands inside the plot
+local okY = true
+for _, p in ipairs(G.ItemView.drawn.pts) do local y = G.ItemView.drawn.Y(p[2]); if y < 20 or y > G.ItemView.drawn.h - 20 then okY = false end end
+local ys = {} for _, p in ipairs(G.ItemView.drawn.pts) do ys[#ys+1] = math.floor(G.ItemView.drawn.Y(p[2])) .. ":" .. p[2] end
+check("points fill the chart height", okY, table.concat(ys, " "))
+-- Back returns to where you came from
+G.ItemView.backButton:Click()
+check("Back returns to AH Flips", G.UI.current == "ahflips" and not G.UI.pages.item._shown)
 -- empty history
 MOCK.items[999001] = { name = "Nothing", sell = 0 }
+G.UI:Show("bags")
 G.ItemView:Open(999001, {})
 check("empty chart message", G.ItemView.emptyText._shown and G.ItemView.emptyText:GetText():find("No price history"))
+G.ItemView.backButton:Click()
+check("Back returns to Bags", G.UI.current == "bags")
+-- candles read like a trading chart (Flask of Supreme Power: ~34g yesterday, 25g today)
+do
+  local td = G.Day()
+  G.db.history[13512] = { [td - 2] = { 362987, 363446 }, [td - 1] = { 339999, 345850, 354999, 344988, 354999, 184 },
+                          [td] = { 249998, 251322, 249998, 249998, 249998, 325 } }
+  local cs = G.Prices:Candles(13512, 7)
+  local y, t = cs[2], cs[3]
+  check("candle opens at the day before's close", t[4] == 344988 and y[4] == 362987, t[4])
+  check("drop day is red (close under open)", t[5] < t[4])
+  check("wick covers the move", t[2] <= 249998 and t[6] >= 344988)
+  check("rise day is green", cs[1][5] >= cs[1][4])
+  G.db.history[13512] = nil
+end
+-- items that don't stack: the AH's quantity isn't a stack size (Traveler's Backpack: 17g99 shown as 1g50)
+do
+  MOCK.items[4500] = { name = "Traveler's Backpack", sell = 8750, stack = 1 }
+  MOCK.itemResults[4500] = { { buyoutAmount = 179998, quantity = 12, timeLeft = 2, auctionID = 1 },
+                             { buyoutAmount = 169997, quantity = 6, timeLeft = 2, auctionID = 2 },
+                             { buyoutAmount = 182500, quantity = 2, timeLeft = 1, auctionID = 3 } }
+  G.UI:Show("bags")
+  G.ItemView:Open(4500, {})
+  MOCK.fire("ITEM_SEARCH_RESULTS_UPDATED", { itemID = 4500 })
+  local lo = math.huge
+  for _, r in ipairs(G.ItemView.list.data) do lo = math.min(lo, r.unit) end
+  check("non-stacking listing = whole price", lo == 169997 and G.ItemView.list.data[1].qty == 1, lo)
+  check("header shows the market price", G.ItemView.market and G.ItemView.market >= 169997 and G.ItemView.subText:GetText():find("Market price"))
+  check("unknown stack size never looks cheaper", G.AuctionUnits(987654, 12) == 1)
+  MOCK.items[4501] = { name = "Stackable", stack = 20 }
+  check("stackable items divide by quantity", G.AuctionUnits(4501, 12) == 12)
+  local buyArgs
+  local savedB = G.Buyer.Start
+  G.ItemView.backButton:Click()
+  MOCK.itemResults[4500] = nil
+end
+-- search: find any item with a price by name, ID or link; open it; Back returns to the results
+do
+  local sb = G.UI.searchBox
+  local function type_(text) sb:SetText(text); sb:GetScript("OnTextChanged")(sb, true); sb:GetScript("OnEnterPressed")(sb) end
+  G.UI:Show("craft")
+  MOCK.items[4500] = MOCK.items[4500] or { name = "Traveler's Backpack", stack = 1 }
+  G.db.prices[4500] = { 169998, 170712, 53, time() - 600 }
+  G.db.prices[4499] = nil
+  type_("travel")
+  check("typing opens search results", G.UI.current == "search" and G.UI.pages.search._shown)
+  local rows = G.UI.searchList.data
+  local found
+  for _, r in ipairs(rows) do if r.itemID == 4500 then found = r end end
+  check("search finds by partial name", found and found.min == 169998 and found.market == 170712 and found.qty == 53)
+  type_("BACKPACK travel")
+  check("all words, any order, any case", #G.UI.searchList.data >= 1 and G.UI.searchList.data[1].itemID == 4500)
+  type_("4500")
+  check("search by item ID", G.UI.searchList.data[1].itemID == 4500)
+  type_("|cffffffff|Hitem:4500::::::::60|h[Traveler's Backpack]|h|r")
+  check("search by pasted link", G.UI.searchList.data[1].itemID == 4500)
+  type_("zzqx no such item")
+  check("no matches says so", #G.UI.searchList.data == 0)
+  type_("travel")
+  G.ItemView:Open(4500, { source = "search" })
+  check("click opens the item page", G.UI.current == "item")
+  G.ItemView.backButton:Click()
+  check("Back returns to the search results", G.UI.current == "search" and #G.UI.searchList.data >= 1)
+  sb:GetScript("OnEscapePressed")(sb)
+  check("Esc clears and returns to where you were", G.UI.current == "craft" and sb:GetText() == "")
+  type_("travel")
+  G.UI:Show("bags")
+  check("switching tabs clears the box", sb:GetText() == "" and G.UI.current == "bags")
+  -- typing alone doesn't search; Enter does
+  G.UI:Show("bags")
+  for _, t in ipairs({ "t", "tr", "tra", "trav" }) do sb:SetText(t); sb:GetScript("OnTextChanged")(sb, true) end
+  MOCK.flush(1)
+  check("typing doesn't search", G.UI.current == "bags")
+  sb:GetScript("OnEnterPressed")(sb)
+  check("Enter searches", G.UI.current == "search" and #G.UI.searchList.data >= 1)
+  -- names are kept even when the game forgets them
+  G.RememberName(777001, "Forgotten Shard", 3)
+  check("remembered name survives a cache miss", select(2, G.ItemName(777001)) == "Forgotten Shard")
+  G.UI:Show("bags")
+end
+-- short money
+check("short money: big gold", (G.MoneyShort(23996969):gsub("|T[^|]*|t", "")) == "2,400")
+check("short money: gold+silver", (G.MoneyShort(74969):gsub("|T[^|]*|t", "")) == "7 50")
+check("short money: silver+copper", (G.MoneyShort(1205):gsub("|T[^|]*|t", "")) == "12 5")
+check("short money: copper", (G.MoneyShort(8):gsub("|T[^|]*|t", "")) == "8")
+check("short money: rounding up silver", (G.MoneyShort(19999):gsub("|T[^|]*|t", "")) == "2")
 -- Blizzard AH: picking an item opens the window
 local ahz = MOCK.makeAH()
 ahz.SelectBrowseResult = function() end
 MOCK.fire("AUCTION_HOUSE_SHOW"); MOCK.flush()
 ahz:SelectBrowseResult({ itemKey = { itemID = 4306 } })
-check("AH pick opens item window", G.ItemView.itemID == 4306 and G.ItemView.ctx.source == "ah")
+check("AH pick opens item page", G.ItemView.itemID == 4306 and G.ItemView.ctx.source == "ah" and G.UI.current == "item" and GildedFrame._shown)
 G.settings.itemView = false
 ahz:SelectBrowseResult({ itemKey = { itemID = 2589 } })
 check("setting off: AH pick ignored", G.ItemView.itemID == 4306)
 G.settings.itemView = true
 MOCK.fire("AUCTION_HOUSE_CLOSED")
-check("closes with the AH", not GildedItemFrame._shown)
+check("closes with the AH", not GildedFrame._shown)
 -- Ctrl+click in another list
 G.UI:Show("flips")
 G.Scanner.listings = { [9999] = { { 300, 1 } } }
@@ -642,7 +848,9 @@ G.Buyer.Start = function() bought = true end
 for _, rb in ipairs(fl.rows) do if rb.data and rb.data[1] == 9999 then rb:Click("LeftButton") end end
 MOCK.ctrl = false
 G.Buyer.Start = savedStart
-check("ctrl+click opens item window, doesn't buy", G.ItemView.itemID == 9999 and not bought)
+check("ctrl+click opens item page, doesn't buy", G.ItemView.itemID == 9999 and G.UI.current == "item" and not bought)
+G.ItemView.backButton:Click()
+check("Back after ctrl+click returns to Vendor Flips", G.UI.current == "flips")
 G.Scanner.listings = {}
 
 -- ---------------------------------------------------------------- 1.3: Blizzard look

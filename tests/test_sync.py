@@ -99,10 +99,27 @@ clock[0] += 1800; step[0] = 2                           # half an hour later
 gs.build_feed(sapi, cfg, fp)
 row = json.load(gzip.open(fp, "rt"))["houses"]["110"]["items"]["2589"]
 assert row[5] == 160 and row[6] == 130, row           # 80 in 30 min -> 160/hour; 130 in the last 24h
-clock[0] += 25 * 3600 - 3 * 3600; step[0] = 2         # 22h later... (gap > 6h restarts counting)
+clock[0] += 25 * 3600; step[0] = 2                    # 25h later: gap > 24h restarts counting
 gs.build_feed(sapi, cfg, fp)
 f3 = json.load(gzip.open(fp, "rt"))
-assert f3["salesSince"] == clock[0], "long gap restarts tracking"
+assert f3["salesSince"] == clock[0], "very long gap restarts tracking"
+# an 8-hour gap (what GitHub's scheduler produced) keeps tracking, but only VERY_LONG
+# auctions that vanished count as sold (a LONG one may simply have expired)
+snapshots[3] = [{"id": 20, "item": {"id": 2589}, "unit_price": 9, "quantity": 7, "time_left": "VERY_LONG"},
+                {"id": 21, "item": {"id": 2589}, "unit_price": 9, "quantity": 5, "time_left": "LONG"},
+                {"id": 22, "item": {"id": 2589}, "unit_price": 9, "quantity": 1, "time_left": "VERY_LONG"}]
+snapshots[4] = [{"id": 22, "item": {"id": 2589}, "unit_price": 9, "quantity": 1, "time_left": "LONG"}]
+since_before = f3["salesSince"]
+clock[0] += 3600; step[0] = 3
+gs.build_feed(sapi, cfg, fp)
+clock[0] += 8 * 3600; step[0] = 4
+gs.build_feed(sapi, cfg, fp)
+f4 = json.load(gzip.open(fp, "rt"))
+row = f4["houses"]["110"]["items"]["2589"]
+assert f4["salesSince"] == since_before, "8h gap must not restart tracking"
+# last 8h: 7 VERY_LONG sold (the 5 LONG may have expired, not counted) -> 0.9/hour;
+# 24h total also has the 40 sold in the hour before -> 47
+assert row[5] == 0.9 and row[6] == 47, row
 # local sync mode writes salesSince + 7-value rows into SyncData.lua
 lua_out = open(os.path.join(addon, "Data", "SyncData.lua")).read()
 # ---------------------------------------------------------------- house list unavailable (HTTP 404)
@@ -204,3 +221,18 @@ sa.lm = "Tue, 08 Dec 2026 10:00:00 GMT"
 assert gs.build_feed(sa, cfg, fp4) is True and os.path.exists(fp4), "new data must be published"
 print("sync tests passed")
 print(addon)
+
+
+# random-enchantment variants get their own keys, packed like the addon packs them
+if True:
+    into = {}
+    gs.collect_listings({"auctions": [
+        {"id": 1, "item": {"id": 15526, "rand": -21}, "buyout": 22900, "quantity": 1},
+        {"id": 2, "item": {"id": 15526, "rand": -14}, "buyout": 5767, "quantity": 1},
+        {"id": 3, "item": {"id": 2589}, "unit_price": 50, "quantity": 10}]}, into)
+    kb = gs.variant_key(15526, -21)
+    assert kb in into and gs.variant_key(15526, -14) in into and 2589 in into and 15526 not in into
+    assert gs.base_id(kb) == 15526 and gs.variant_key(15526, 0) == 15526
+    # must match the addon's packing: id + (suffix + 40000) * 2^20
+    assert kb == 15526 + (40000 - 21) * 1048576
+    print("variant keys ok")

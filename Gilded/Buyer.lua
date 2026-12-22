@@ -25,9 +25,17 @@ function B:Start(itemID, opts)
   self.state = "searching"
   self.commodity, self.pick, self.itemKey = nil, nil, nil
   setStatus("Searching " .. G.ItemName(itemID) .. "...")
-  local key = C_AuctionHouse.MakeItemKey(itemID)
+  local key = G.SearchKey(itemID)
   self.itemKey = key
   C_AuctionHouse.SendSearchQuery(key, sorts(), true)
+  if G.Suffix(itemID) ~= 0 then
+    -- if the AH doesn't take the variant's suffix, search the base item and pick the variant out
+    C_Timer.After(3, function()
+      if B.state == "searching" and B.itemID == itemID then
+        pcall(C_AuctionHouse.SendSearchQuery, G.SearchKey(itemID, true), sorts(), true)
+      end
+    end)
+  end
   C_Timer.After(8, function()
     if B.state == "searching" and B.itemID == itemID then
       setStatus("No results for " .. G.ItemName(itemID) .. ". It may have sold, or needs a search in the normal AH window.")
@@ -76,17 +84,18 @@ end)
 
 -- regular items (gear etc.): one auction at a time, cheapest first
 G:On("ITEM_SEARCH_RESULTS_UPDATED", function(itemKey)
-  if B.state ~= "searching" or not itemKey or itemKey.itemID ~= B.itemID then return end
+  if B.state ~= "searching" or not itemKey or itemKey.itemID ~= G.BaseID(B.itemID) then return end
   B.commodity = false
   local cap = B.opts.maxUnit
   local want = B.opts.auctionID -- a specific auction (clicked in the item window)
   local n = C_AuctionHouse.GetNumItemSearchResults(itemKey) or 0
   for i = 1, n do
     local r = C_AuctionHouse.GetItemSearchResultInfo(itemKey, i)
-    if r and r.buyoutAmount and not r.containsOwnerItem and (not want or r.auctionID == want) then
-      local unit = r.buyoutAmount / math.max(r.quantity or 1, 1)
+    if r and r.buyoutAmount and not r.containsOwnerItem and (not want or r.auctionID == want) and G.ResultMatches(r, B.itemID) then
+      local units = G.AuctionUnits(B.itemID, r.quantity)
+      local unit = r.buyoutAmount / units
       if cap and unit >= cap then break end
-      B.pick = { auctionID = r.auctionID, cost = r.buyoutAmount, qty = r.quantity or 1 }
+      B.pick = { auctionID = r.auctionID, cost = r.buyoutAmount, qty = units }
       B.state = "ready"
       setStatus(("%s x%d for %s"):format(G.ItemName(B.itemID), B.pick.qty, G.Money(B.pick.cost)), "Buy")
       return

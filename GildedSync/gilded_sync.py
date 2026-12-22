@@ -189,10 +189,30 @@ def stats(listings):
     return int(listings[0][0]), int(round(market)), total
 
 
+# Random-enchantment items ("...of the Bear") share one item ID but sell for very different
+# prices. When Blizzard reports the variant ("rand"), the feed keys it like the addon does:
+# item ID plus suffix packed into one number. Plain item IDs are unchanged.
+VKEY, VOFF = 1048576, 40000
+
+
+def variant_key(item_id, suffix):
+    try:
+        suffix = int(suffix or 0)
+    except (TypeError, ValueError):
+        suffix = 0
+    return item_id if not suffix else item_id + (suffix + VOFF) * VKEY
+
+
+def base_id(key):
+    return int(key) % VKEY
+
+
 def collect_listings(payload, into, auctions=None):
     for a in (payload or {}).get("auctions", []):
         item = a.get("item") or {}
         item_id = item.get("id")
+        if item_id:
+            item_id = variant_key(item_id, item.get("rand"))
         qty = a.get("quantity") or 1
         if not item_id:
             continue
@@ -216,7 +236,7 @@ def summarize(listings, vendor, sales=None):
         if not s:
             continue
         flip_qty = flip_profit = 0
-        sell = vendor.get(str(item_id))
+        sell = vendor.get(str(base_id(item_id)))
         if sell:
             for unit, qty in ls:
                 if unit < sell:
@@ -238,9 +258,12 @@ def summarize(listings, vendor, sales=None):
 # Blizzard doesn't publish sales. Every auction has an id, though, so compare this hour's
 # snapshot with the last one: an auction that vanished before it could have expired was
 # bought (or, less often, cancelled by its seller). Commodity stacks that shrank were partly
-# bought. Auctions that were already in their last 30 minutes ("SHORT") are not counted,
-# because they may simply have expired.
+# bought. A vanished auction only counts if it couldn't have simply expired since the last
+# snapshot (its time-left band's minimum exceeds the gap), so long gaps undercount a little
+# rather than counting expiries as sales.
 SALES_WINDOW = 24 * 3600
+# shortest time an auction in each band can still have left (Blizzard's time_left bands)
+MIN_TIME_LEFT = {"SHORT": 0, "MEDIUM": 30 * 60, "LONG": 2 * 3600, "VERY_LONG": 12 * 3600}
 
 
 def update_sales(key, auctions, now=None):
@@ -258,13 +281,15 @@ def update_sales(key, auctions, now=None):
     hist = st.get("hist", {})
     since = st.get("since") or now
     last_hour = {}
-    if prev and prev_t and 300 <= now - prev_t <= 6 * 3600:
+    if prev and prev_t and 300 <= now - prev_t <= 24 * 3600:
         dt = now - prev_t
         sold = {}
         for aid, (item, qty, tl) in prev.items():
             cur = auctions.get(aid)
             if cur is None:
-                if tl == "SHORT":
+                # Only count it as sold if it couldn't simply have expired in the time since
+                # we last saw it: each band's shortest possible time left must exceed the gap.
+                if MIN_TIME_LEFT.get(tl, 0) <= dt:
                     continue
                 sold[item] = sold.get(item, 0) + qty
             elif cur[1] < qty:
@@ -272,7 +297,7 @@ def update_sales(key, auctions, now=None):
         for item, n in sold.items():
             hist.setdefault(str(item), []).append([now, n])
             last_hour[item] = round(n * 3600 / dt, 1)
-    elif prev_t and now - prev_t > 6 * 3600:
+    elif prev_t and now - prev_t > 24 * 3600:
         since = now  # gap too long: start counting again
         hist = {}
     cutoff = now - SALES_WINDOW
@@ -398,7 +423,7 @@ def write_lua(path, ruleset, ruleset_name, houses, vendor, recipes, used_items, 
     lines.append("  },")
     lines.append("  vendorSell = {")
     for item_id in sorted(used_items):
-        sell = vendor.get(str(item_id))
+        sell = vendor.get(str(base_id(item_id)))
         if sell:
             lines.append(f"    [{item_id}]={sell},")
     lines.append("  },")
@@ -582,7 +607,7 @@ def static_data(api, raw, cfg, refresh_static):
     for _, (_, listings, _a) in raw.items():
         all_items.update(listings.keys())
     recipes = fetch_recipes(api, refresh_static) if cfg.get("fetch_recipes", True) else {}
-    used = set(all_items)
+    used = {base_id(i) for i in all_items}
     for r in recipes.values():
         used.add(r["o"])
         used.update(r["r"][0::2])

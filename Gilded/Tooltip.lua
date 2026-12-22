@@ -99,7 +99,10 @@ end
 local function onItem(tooltip, data)
   if tooltip ~= GameTooltip and tooltip ~= ItemRefTooltip then return end
   local itemID = data and data.id
-  if not itemID and tooltip.GetItem then itemID = G.IDFromLink(select(2, tooltip:GetItem())) end
+  -- the link tells random-enchantment variants apart
+  local link = tooltip.GetItem and select(2, tooltip:GetItem())
+  local key = link and G.KeyFromLink(link)
+  if key and (not itemID or G.BaseID(key) == itemID) then itemID = key end
   pcall(T.AddLines, T, tooltip, itemID)
 end
 
