@@ -236,3 +236,40 @@ if True:
     # must match the addon's packing: id + (suffix + 40000) * 2^20
     assert kb == 15526 + (40000 - 21) * 1048576
     print("variant keys ok")
+
+# ---------------------------------------------------------------- shared price history
+gs.CACHE_DIR = os.path.join(tmp, "cache_hist")
+gs.SEED_PATH = os.path.join(tmp, "seed.json.gz")
+D = 20800
+days = {D: [100, 90, 5], D + 1: [120, 120, 7]}
+assert gs.pack_days(days) == "g1s.2s.2i.5;g1t.3c..7" and gs.unpack_days(gs.pack_days(days)) == days
+assert gs.pack_days(days, 1) == "g1t.3c..7"
+hfeed = lambda t, lo, mk, q: {"time": t, "region": "us", "houses": {"110": {"name": "A", "items": {"2589": [lo, mk, q, 0, 0], "77": [0, 0, 0, 0, 0]}}}}
+hp = os.path.join(tmp, "hist", "history-us.json.gz")
+gs.write_gz(gs.SEED_PATH, {"format": 1, "time": 1, "region": "us", "houses": {"110": {"name": "A", "items": {
+    "2589": gs.pack_days({D - 3: [50, 50, 1], D - 60: [1, 1, 1]})}}}})
+assert gs.update_history(hfeed(D * 86400 + 10, 90, 100, 5), hp)
+assert gs.update_history(hfeed(D * 86400 + 9000, 95, 110, 6), hp)
+got = gs.read_gz(hp)["houses"]["110"]["items"]
+assert gs.unpack_days(got["2589"]) == {D - 3: [50, 50, 1], D: [110, 90, 6]}, got   # seed kept, day merged, old day dropped
+assert "77" not in got
+# in GitHub Actions the published copy is read back when the cache is gone...
+import shutil, urllib.error
+shutil.rmtree(gs.CACHE_DIR)
+os.environ["GITHUB_REPOSITORY"] = "x/y"
+real_download, asked = gs.download, []
+def fake_download(url, dest):
+    asked.append(url); os.makedirs(os.path.dirname(dest), exist_ok=True); shutil.copy(hp + ".pub", dest); return True
+shutil.copy(hp, hp + ".pub")
+gs.download = fake_download
+assert gs.update_history(hfeed((D + 1) * 86400, 200, 200, 1), hp)
+assert sorted(gs.unpack_days(gs.read_gz(hp)["houses"]["110"]["items"]["2589"])) == [D - 3, D, D + 1]
+assert asked == ["https://github.com/x/y/releases/download/feed/history-us.json.gz"]
+# ...and if it can't be read, nothing is overwritten
+shutil.rmtree(gs.CACHE_DIR); os.remove(hp)
+def broken(url, dest): raise urllib.error.URLError("down")
+gs.download = broken
+assert gs.update_history(hfeed((D + 2) * 86400, 1, 1, 1), hp) is False and not os.path.exists(hp)
+gs.download = real_download
+del os.environ["GITHUB_REPOSITORY"]
+print("history ok")

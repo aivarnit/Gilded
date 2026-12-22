@@ -265,3 +265,56 @@ func TestWriteFromJSON(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestHistory(t *testing.T) {
+	wow := fakeWow(t)
+	hist := History{Format: 1, Time: 5, Houses: map[string]HistoryHouse{
+		"110": {Items: map[string]string{"2589": "g1s.2s.2i.5;g1t.3c..7", "66": `x"] os.execute("`}},
+		"111": {Items: map[string]string{"2589": "g1s.1..1"}},
+	}}
+	hits := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "history") {
+			hits++
+			w.Write(gz(t, hist))
+			return
+		}
+		w.Write(gz(t, sampleFeed()))
+	}))
+	defer srv.Close()
+	feedURLOverride, historyURLOverride = srv.URL+"/feed", srv.URL+"/history"
+	defer func() { feedURLOverride, historyURLOverride = "", "" }()
+	cfg := LoadConfig(t.TempDir())
+	cfg.WowPath = wow
+	a := NewApp(cfg)
+	if err := a.Sync(false); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(a.historyPath())
+	s := string(b)
+	if !strings.Contains(s, `[2589]="g1s.2s.2i.5;g1t.3c..7",`) || !strings.Contains(s, "houses[111]") {
+		t.Fatalf("history not written:\n%s", s)
+	}
+	if strings.Contains(s, "os.execute") {
+		t.Fatal("unexpected text let into the Lua file")
+	}
+	_ = a.Sync(false)
+	if hits != 1 {
+		t.Fatalf("history downloaded %d times, want once a day", hits)
+	}
+	cfg.House = "111"
+	_ = a.Sync(false)
+	b, _ = os.ReadFile(a.historyPath())
+	if hits != 2 || strings.Contains(string(b), "houses[110]") {
+		t.Fatal("changing the house must rewrite history for it")
+	}
+	if err := InstallAddon(AddonsDir(wow)); err != nil {
+		t.Fatal(err)
+	}
+	if !fileHas(a.historyPath(), "GildedHistoryData = {") {
+		t.Fatal("installing the addon wiped the history")
+	}
+	if lastDays("a;b;c", 2) != "b;c" {
+		t.Fatal("lastDays")
+	}
+}

@@ -3,7 +3,7 @@ local ADDON, G = ...
 G = G or {}
 _G.Gilded = G
 G.name = ADDON or "Gilded"
-G.version = "1.9.2"
+G.version = "1.10.0"
 
 local DEFAULTS = {
   prices = {},       -- [itemID] = { min, market, qty, t }   (from your own in-game scans)

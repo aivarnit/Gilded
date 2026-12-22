@@ -48,6 +48,11 @@ jobs:
           BLIZZARD_REGION: ${{ matrix.region }}
         run: python GildedSync/gilded_sync.py --feed out/feed-${{ matrix.region }}.json.gz
 
+      # the addon with today's prices and history already inside: unzip into AddOns and play
+      - name: Build the ready-to-play addon
+        if: matrix.region == 'us' && hashFiles('out/feed-us.json.gz') != ''
+        run: python package.py --ready out
+
       - uses: actions/cache/save@v4
         # after a new feed (or a failure, so retries skip the slow downloads); not on no-change runs
         if: always() && (failure() || hashFiles(format('out/feed-{0}.json.gz', matrix.region)) != '')
@@ -63,4 +68,5 @@ jobs:
           gh release view feed >/dev/null 2>&1 || gh release create feed --prerelease \
             --title "Price feed (updated hourly)" \
             --notes "Auction data for the Gilded app. Updated every hour by the price feed workflow. You don't need to download this by hand."
-          gh release upload feed out/feed-${{ matrix.region }}.json.gz --clobber
+          # feed-*.json.gz, history-*.json.gz and Gilded.zip
+          gh release upload feed out/* --clobber

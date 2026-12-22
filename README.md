@@ -17,6 +17,19 @@ tests/        addon tests (Lua 5.1 against a mocked WoW API), sync tests; app te
 
 ## Install (players)
 
+### Quickest: just the addon
+
+1. Download **[Gilded.zip](../../releases/download/feed/Gilded.zip)**. It's rebuilt with every
+   price update, so current prices and up to 14 days of price history are already inside.
+2. Copy the `Gilded` folder into `World of Warcraft\_forever_\Interface\AddOns` and restart WoW.
+3. Open the auction house and click **Scan now** once. That tells Gilded which auction house is
+   yours; prices, charts and AH Flips then use its history.
+
+Prices stay as they were when you downloaded, plus whatever you scan. For prices that keep
+updating by themselves, use the app instead:
+
+### With automatic updates: the app
+
 1. Download **Gilded.exe** from the latest [release](../../releases/latest).
 2. Run it. It finds WoW: Forever, installs the addon, and starts downloading prices.
    If it can't find WoW, paste the folder (the one that contains `_forever_`) in Settings.
@@ -31,9 +44,13 @@ the SHA-256 of each file so you can check your download. Some antivirus engines 
 unsigned apps by reputation alone. If you'd rather not run an exe, the addon zip works on
 its own (see below).
 
-**Addon only:** download `Gilded-<version>.zip` from the release and copy the `Gilded` folder
-into `World of Warcraft\_forever_\Interface\AddOns`. Without the app, prices come from your
-in-game scans.
+**Playing on a second PC?** Prices and history come with the download. Your ledger, settings and
+shopping list are yours alone: copy `WTF\Account\<account>\SavedVariables\Gilded.lua` across
+with WoW closed.
+
+**Where history comes from:** the price feed adds one entry per item per day, for every auction
+house, and keeps 30 days (`history-us.json.gz` on the feed release). `GildedSync/history-seed.json.gz`
+is the starting point: prices one player recorded in December 2026.
 
 Open the addon with `/gilded`, the coin button on the minimap, or the **Gilded** tab at the
 bottom of the auction house.

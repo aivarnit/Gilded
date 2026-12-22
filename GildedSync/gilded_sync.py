@@ -410,9 +410,9 @@ def lua_num(x):
     return str(x)
 
 
-def write_lua(path, ruleset, ruleset_name, houses, vendor, recipes, used_items, sales_since=None):
+def write_lua(path, ruleset, ruleset_name, houses, vendor, recipes, used_items, sales_since=None, when=None):
     lines = ["-- Written by Gilded Sync. Do not edit; it is replaced on every sync.", "GildedSyncData = {"]
-    lines.append(f"  version = 1, time = {int(time.time())}, ruleset = {ruleset}, rulesetName = {lua_str(ruleset_name)},"
+    lines.append(f"  version = 1, time = {int(when or time.time())}, ruleset = {ruleset}, rulesetName = {lua_str(ruleset_name)},"
                  + (f" salesSince = {int(sales_since)}," if sales_since else ""))
     lines.append("  houses = {")
     for hid, h in sorted(houses.items()):
@@ -437,6 +437,169 @@ def write_lua(path, ruleset, ruleset_name, houses, vendor, recipes, used_items, 
     with open(tmp, "w", encoding="utf-8", newline="\n") as f:
         f.write("\n".join(lines) + "\n")
     os.replace(tmp, path)
+
+
+# --------------------------------------------------------------------------- price history
+# One entry per item per day, kept for HISTORY_DAYS and published next to the feed, so a new
+# player starts with weeks of prices instead of none. Each item is one compact string (the
+# addon only unpacks the items it needs):
+#   "day.market.low.listed;day.market.low.listed;..."   numbers in base 36, days since 1970,
+#   low left empty when it equals market.
+HISTORY_DAYS = 30
+HISTORY_DAYS_BUNDLED = 14   # in the addon download, which carries every auction house
+SEED_PATH = os.path.join(HERE, "history-seed.json.gz")
+_B36 = "0123456789abcdefghijklmnopqrstuvwxyz"
+
+
+def b36(n):
+    n = int(n)
+    if n <= 0:
+        return "0"
+    s = ""
+    while n:
+        n, r = divmod(n, 36)
+        s = _B36[r] + s
+    return s
+
+
+def unpack_days(text):
+    """{day: [market, low, listed]}"""
+    out = {}
+    for part in (text or "").split(";"):
+        f = part.split(".")
+        if len(f) == 4:
+            market = int(f[1], 36)
+            out[int(f[0], 36)] = [market, int(f[2], 36) if f[2] else market, int(f[3], 36)]
+    return out
+
+
+def pack_days(days, keep=None):
+    order = sorted(days)[-keep:] if keep else sorted(days)
+    return ";".join(f"{b36(d)}.{b36(days[d][0])}.{'' if days[d][1] == days[d][0] else b36(days[d][1])}.{b36(days[d][2])}"
+                    for d in order)
+
+
+def read_gz(path):
+    import gzip
+    with gzip.open(path, "rt", encoding="utf-8") as f:
+        return json.load(f)
+
+
+def write_gz(path, data):
+    import gzip
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    with gzip.open(path + ".tmp", "wt", encoding="utf-8") as f:
+        json.dump(data, f, separators=(",", ":"))
+    os.replace(path + ".tmp", path)
+
+
+def published_url(name):
+    """Where a file on this repo's "feed" release lives (None outside GitHub Actions)."""
+    repo = os.environ.get("GITHUB_REPOSITORY")
+    return f"https://github.com/{repo}/releases/download/feed/{name}" if repo else None
+
+
+def download(url, dest):
+    """True = saved, False = it doesn't exist yet. Any other problem raises."""
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "GildedSync"}), timeout=120) as r:
+            body = r.read()
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return False
+        raise
+    os.makedirs(os.path.dirname(os.path.abspath(dest)), exist_ok=True)
+    with open(dest, "wb") as f:
+        f.write(body)
+    return True
+
+
+def load_history(region):
+    """Everything already known, newest source first: this job's cache, the published copy,
+    and the starter history in the repo. None = the published copy couldn't be read and there
+    is no cache, so writing now could wipe days that are safely online."""
+    sources, trusted = [], False
+    cache = os.path.join(CACHE_DIR, f"history-{region}.json.gz")
+    if os.path.exists(cache):
+        try:
+            sources.append(read_gz(cache))
+            trusted = True
+        except Exception as e:
+            log(f"Ignoring a damaged history cache: {e}")
+    url = published_url(f"history-{region}.json.gz")
+    if url:
+        tmp = os.path.join(CACHE_DIR, "history-published.json.gz")
+        try:
+            if download(url, tmp):
+                sources.append(read_gz(tmp))
+            trusted = True
+        except Exception as e:
+            log(f"Couldn't read the published history: {e}")
+    else:
+        trusted = True
+    if not trusted:
+        return None
+    if os.path.exists(SEED_PATH):
+        seed = read_gz(SEED_PATH)
+        if seed.get("region") == region:
+            sources.append(seed)
+    merged = {}
+    for src in sources:
+        for hid, h in src.get("houses", {}).items():
+            items = merged.setdefault(hid, {})
+            for item_id, text in h.get("items", {}).items():
+                days = items.setdefault(item_id, {})
+                for d, v in unpack_days(text).items():
+                    days.setdefault(d, v)
+    return merged
+
+
+def add_to_history(merged, feed):
+    """Put a feed's prices into its day: lowest low, latest market price and listed count."""
+    today = feed["time"] // 86400
+    for hid, h in feed["houses"].items():
+        items = merged.setdefault(hid, {})
+        for item_id, row in h["items"].items():
+            if row[0] <= 0:
+                continue  # sold out: no price today
+            days = items.setdefault(item_id, {})
+            low = min(row[0], days[today][1]) if today in days else row[0]
+            days[today] = [row[1], low, row[2]]
+    for items in merged.values():
+        for item_id in list(items):
+            items[item_id] = {d: v for d, v in items[item_id].items() if today - HISTORY_DAYS < d <= today}
+            if not items[item_id]:
+                del items[item_id]
+
+
+def update_history(feed, out_path):
+    merged = load_history(feed["region"])
+    if merged is None:
+        log("Skipping price history this run, so the published history stays as it is.")
+        return False
+    add_to_history(merged, feed)
+    names = {hid: h["name"] for hid, h in feed["houses"].items()}
+    data = {"format": 1, "time": feed["time"], "region": feed["region"], "houses": {
+        hid: {"name": names.get(hid, ""), "items": {i: pack_days(d) for i, d in items.items()}}
+        for hid, items in merged.items()}}
+    write_gz(os.path.join(CACHE_DIR, f"history-{feed['region']}.json.gz"), data)
+    write_gz(out_path, data)
+    days = {d for items in merged.values() for v in items.values() for d in v}
+    log(f"Wrote history {out_path} ({os.path.getsize(out_path) / 1e6:.1f} MB, {len(days)} days)")
+    return True
+
+
+def write_history_lua(path, history, keep=HISTORY_DAYS):
+    with open(path + ".tmp", "w", encoding="utf-8", newline="\n") as f:
+        f.write("-- Daily price history from the shared feed. Do not edit; it is replaced by updates.\n")
+        f.write(f"GildedHistoryData = {{ version = 1, time = {int(history['time'])}, houses = {{}} }}\n")
+        for hid, h in sorted(history["houses"].items(), key=lambda kv: int(kv[0])):
+            # one function per house keeps each under Lua's limit on constants
+            f.write(f"GildedHistoryData.houses[{int(hid)}] = (function() return {{\n")
+            for item_id, text in sorted(h["items"].items(), key=lambda kv: int(kv[0])):
+                f.write(f'[{int(item_id)}]="{";".join(text.split(";")[-keep:])}",\n')
+            f.write("} end)()\n")
+    os.replace(path + ".tmp", path)
 
 
 # --------------------------------------------------------------------------- main flow
@@ -654,6 +817,10 @@ def build_feed(api, cfg, out_path, refresh_static=False):
         json.dump(feed, f, separators=(",", ":"))
     os.replace(tmp, out_path)
     save_json(stamp_file, stamps)
+    try:
+        update_history(feed, os.path.join(os.path.dirname(os.path.abspath(out_path)), f"history-{cfg['region']}.json.gz"))
+    except Exception as e:  # history is a bonus; never lose the prices over it
+        log(f"Price history failed: {e!r}")
     log(f"Wrote feed {out_path} ({os.path.getsize(out_path) / 1e6:.1f} MB, {len(feed['houses'])} houses)")
     return True
 

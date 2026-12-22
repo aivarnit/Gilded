@@ -68,6 +68,8 @@ end
 function P:AutoMatch()
   local s = sync()
   if not s or not s.houses then return end
+  -- old downloaded prices can't tell similar houses apart: keep a match that's already made
+  if G.settings.matchedHouse and s.houses[G.settings.matchedHouse] and (s.time or 0) < time() - 12 * 3600 then return end
   local best, bestScore, bestN = nil, -1, 0
   for id, h in pairs(s.houses) do
     local n, agree = 0, 0
@@ -202,9 +204,47 @@ function P:PruneHistory()
   end
 end
 
+-- ---------------------------------------------------------------- shared history
+-- Daily prices that come with the addon (Data\\HistoryData.lua), so a new install starts with
+-- weeks of history. Packed per item as "day.market.low.listed;..." in base 36 and unpacked
+-- the first time an item is looked at. See gilded_sync.py.
+local unpacked, unpackedHouse = {}, nil
+local function sharedDays(itemID)
+  local d, house = _G.GildedHistoryData, P:ActiveHouse()
+  local items = d and house and d.houses and d.houses[house]
+  if not items then return nil end
+  if unpackedHouse ~= house then unpacked, unpackedHouse = {}, house end
+  local days = unpacked[itemID]
+  if days == nil then
+    days = false
+    local text = items[itemID]
+    if text then
+      days = {}
+      for day, market, low, listed in text:gmatch("(%w+)%.(%w+)%.(%w*)%.(%w+)") do
+        market = tonumber(market, 36)
+        days[tonumber(day, 36)] = { low ~= "" and tonumber(low, 36) or market, market, nil, nil, nil, tonumber(listed, 36) }
+      end
+    end
+    unpacked[itemID] = days
+  end
+  return days or nil
+end
+
+-- All known days for an item: { [day] = { low, market, open, close, high, listed } } or nil.
+-- What this computer recorded wins; the shared history fills the days it doesn't have.
+function P:Days(itemID)
+  local mine, shared = G.db.history[itemID], sharedDays(itemID)
+  if not shared then return mine end
+  if not mine then return shared end
+  local out = {}
+  for day, v in pairs(shared) do out[day] = v end
+  for day, v in pairs(mine) do out[day] = v end
+  return out
+end
+
 -- 30-day average of daily market values (used in tooltips and deal checks).
 function P:HistoryAvg(itemID)
-  local h = G.db.history[itemID]
+  local h = self:Days(itemID)
   if not h then return nil end
   local sum, n = 0, 0
   for _, v in pairs(h) do sum = sum + (v[2] or v[1]); n = n + 1 end
@@ -218,7 +258,7 @@ end
 -- so one odd day doesn't skew it. Falls back to today's market value.
 -- Returns price, source ("history" | "market"), days used.
 function P:Reference(itemID)
-  local h = G.db.history[itemID]
+  local h = self:Days(itemID)
   local today = G.Day()
   if h then
     local vals = {}
@@ -245,7 +285,7 @@ end
 -- shows how far the price moved since yesterday (green up, red down). The wick is the day's
 -- full range of lowest-listing prices. Close = the last lowest listing seen that day.
 function P:Candles(itemID, days)
-  local h = G.db.history[itemID]
+  local h = self:Days(itemID)
   local out = {}
   if not h then return out end
   local first = G.Day() - (days or 30) + 1

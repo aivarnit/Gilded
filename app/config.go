@@ -16,21 +16,23 @@ const (
 
 // Config is saved as JSON in the user's config folder (%APPDATA%\Gilded on Windows).
 type Config struct {
-	WowPath         string `json:"wowPath"`         // the "World of Warcraft" folder
-	Region          string `json:"region"`          // us | eu
-	Repo            string `json:"repo"`            // owner/name that publishes the feed and app releases
-	House           string `json:"house"`           // "all" or one auction house id (smaller file)
-	IntervalMinutes int    `json:"intervalMinutes"` // how often to check for a new feed
-	AutoUpdateAddon bool   `json:"autoUpdateAddon"` // install the bundled addon when it's newer
-	StartWithWindows bool  `json:"startWithWindows"`
-	FirstRunDone    bool   `json:"firstRunDone"`
+	WowPath          string `json:"wowPath"`         // the "World of Warcraft" folder
+	Region           string `json:"region"`          // us | eu
+	Repo             string `json:"repo"`            // owner/name that publishes the feed and app releases
+	House            string `json:"house"`           // "all" or one auction house id (smaller file)
+	IntervalMinutes  int    `json:"intervalMinutes"` // how often to check for a new feed
+	AutoUpdateAddon  bool   `json:"autoUpdateAddon"` // install the bundled addon when it's newer
+	StartWithWindows bool   `json:"startWithWindows"`
+	FirstRunDone     bool   `json:"firstRunDone"`
 
 	// bookkeeping
-	ETag      string `json:"etag"`
-	FeedTime  int64  `json:"feedTime"`
-	LastCheck int64  `json:"lastCheck"`
-	Port      int    `json:"port"`
-	Token     string `json:"token"`
+	ETag         string `json:"etag"`
+	FeedTime     int64  `json:"feedTime"`
+	HistoryAt    int64  `json:"historyAt"`    // when price history was last downloaded
+	HistoryHouse string `json:"historyHouse"` // the House setting it was written for
+	LastCheck    int64  `json:"lastCheck"`
+	Port         int    `json:"port"`
+	Token        string `json:"token"`
 
 	mu   sync.Mutex
 	path string
@@ -89,6 +91,19 @@ func (c *Config) Save() error {
 
 // feedURLOverride is for tests.
 var feedURLOverride string
+
+// historyURLOverride is for tests.
+var historyURLOverride string
+
+func (c *Config) HistoryURL() string {
+	if historyURLOverride != "" {
+		return historyURLOverride
+	}
+	if feedURLOverride != "" { // tests never touch the real feed
+		return feedURLOverride + "-history"
+	}
+	return "https://github.com/" + c.Repo + "/releases/download/feed/history-" + c.Region + ".json.gz"
+}
 
 func (c *Config) FeedURL() string {
 	if feedURLOverride != "" {

@@ -55,7 +55,7 @@ func newerVersion(a, b string) bool {
 }
 
 // InstallAddon copies the bundled addon into AddOns\Gilded. It keeps an existing
-// Data\SyncData.lua (your prices) and never touches your saved data, which WoW keeps
+// Data\SyncData.lua and Data\HistoryData.lua (your prices) and never touches your saved data, which WoW keeps
 // in the WTF folder.
 func InstallAddon(addons string) error {
 	if !isDir(addons) {
@@ -71,7 +71,7 @@ func InstallAddon(addons string) error {
 		if d.IsDir() {
 			return os.MkdirAll(dst, 0o755)
 		}
-		if path == "Gilded/Data/SyncData.lua" {
+		if path == "Gilded/Data/SyncData.lua" || path == "Gilded/Data/HistoryData.lua" {
 			if _, err := os.Stat(dst); err == nil {
 				return nil
 			}

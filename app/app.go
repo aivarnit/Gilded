@@ -118,6 +118,11 @@ func (a *App) doSync(force bool) error {
 	if InstalledAddonVersion(addons) == "" {
 		return errors.New("the Gilded addon isn't installed. Click Install addon")
 	}
+	// history is a bonus: a problem with it never stops the prices
+	gotHistory, err := a.syncHistory(force)
+	if err != nil {
+		log.Printf("price history: %v", err)
+	}
 	etag := a.cfg.ETag
 	if force {
 		etag = ""
@@ -129,6 +134,9 @@ func (a *App) doSync(force bool) error {
 	if errors.Is(err, errNotModified) {
 		a.mu.Lock()
 		a.lastResult = "Prices are up to date."
+		if gotHistory {
+			a.lastResult = "Price history updated. Type /reload in game to load it."
+		}
 		a.mu.Unlock()
 		return nil
 	}

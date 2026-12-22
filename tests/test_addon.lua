@@ -817,6 +817,29 @@ do
   check("remembered name survives a cache miss", select(2, G.ItemName(777001)) == "Forgotten Shard")
   G.UI:Show("bags")
 end
+-- history that ships with the addon: used for days this computer hasn't recorded
+do
+  local td, savedS, savedM = G.Day(), _G.GildedSyncData, G.settings.matchedHouse
+  local function b36(n) local d, s = "0123456789abcdefghijklmnopqrstuvwxyz", ""
+    while n > 0 do local r = n % 36; s = d:sub(r + 1, r + 1) .. s; n = (n - r) / 36 end; return s end
+  local function row(ago, market, low, q) return b36(td - ago) .. "." .. b36(market) .. "." .. (low and b36(low) or "") .. "." .. b36(q) end
+  _G.GildedSyncData = { time = time(), houses = { [110] = { name = "A", items = { [31337] = { 95, 100, 9 } } }, [111] = { name = "B", items = { [31337] = { 5, 5, 1 } } } } }
+  _G.GildedHistoryData = { houses = { [110] = { [31337] = row(3, 100, 90, 5) .. ";" .. row(2, 110, nil, 6) .. ";" .. row(1, 105, 101, 7) },
+                                      [111] = { [31337] = row(1, 5, nil, 1) } } }
+  G.settings.matchedHouse = 110
+  G.db.history[31337] = nil
+  local usual, src, n = G.Prices:Reference(31337)
+  check("shipped history gives a usual price at once", usual == 105 and src == "history" and n == 3, tostring(usual) .. " " .. tostring(n))
+  local cs = G.Prices:Candles(31337, 30)
+  check("shipped history on the chart", #cs == 3 and cs[1][2] == 90 and cs[2][3] == 110 and cs[3][7] == 7)
+  G.db.history[31337] = { [td - 1] = { 300, 300 } }
+  check("own days win over shipped ones", G.Prices:Days(31337)[td - 1][1] == 300 and G.Prices:Days(31337)[td - 2][1] == 110)
+  check("shipped history isn't copied into saved data", G.db.history[31337][td - 2] == nil)
+  G.db.history[31337] = nil
+  G.settings.matchedHouse = 111
+  check("each auction house has its own history", G.Prices:Days(31337)[td - 1][1] == 5 and G.Prices:Days(31337)[td - 2] == nil)
+  _G.GildedHistoryData, _G.GildedSyncData, G.settings.matchedHouse = nil, savedS, savedM
+end
 -- short money
 check("short money: big gold", (G.MoneyShort(23996969):gsub("|T[^|]*|t", "")) == "2,400")
 check("short money: gold+silver", (G.MoneyShort(74969):gsub("|T[^|]*|t", "")) == "7 50")

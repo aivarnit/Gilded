@@ -38,7 +38,7 @@ jobs:
           VERSION="${GITHUB_REF_NAME#v}"
           GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath \
             -ldflags "-H windowsgui -s -w -X main.version=${VERSION}" -o dist/Gilded.exe ./app
-          python package.py
+          python package.py --with-data
           (cd dist && sha256sum Gilded.exe Gilded-*.zip > SHA256SUMS.txt)
 
       - name: Publish release
