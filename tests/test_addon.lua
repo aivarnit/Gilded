@@ -417,6 +417,7 @@ do
 
   -- buying: other names fill the first page, the wanted one is on the second
   local AH, pages, full = C_AuctionHouse, 0, false
+  local savedFull, savedMore = AH.HasFullItemSearchResults, AH.RequestMoreItemSearchResults
   AH.HasFullItemSearchResults = function() return full end
   AH.RequestMoreItemSearchResults = function() pages = pages + 1; full = true; return true end
   local function row(id, buyout, l, suffix)
@@ -449,7 +450,29 @@ do
   check("item window switches to the name", G.ItemView.itemID == k and #G.ItemView.live.rows == 1, G.ItemView.itemID)
   check("AH number remembered", G.KeyFromItemKey({ itemID = 10159, itemSuffix = 502 }) == k)
   G.Scanner.ahOpen = wasOpen
-  AH.HasFullItemSearchResults, AH.RequestMoreItemSearchResults, MOCK.itemResults = nil, nil, {}
+  G.ItemView.itemID = nil
+
+  -- the resale check reads Forever names too, and stops paging once prices pass the resale
+  local B, base = G.Buyer, { itemID = 10159, itemSuffix = 0 }
+  G.Scanner.ahOpen = true
+  local function buy(...)
+    B:Cancel(); full, pages = false, 0
+    MOCK.itemResults[10159] = { ... }
+    B:Start(k, { maxUnit = 9500, qty = 1, deal = { resale = 20000, known = { 9000 } } })
+    MOCK.fire("ITEM_SEARCH_RESULTS_UPDATED", base)
+  end
+  buy(row(1, 100, knight, 501), row(2, 9000, real, 502), row(3, 25000, knight, 501))
+  check("Forever: another name isn't competition", B.state == "ready" and B.actionLabel == "Buy" and pages == 0, B.text)
+  buy(row(1, 100, knight, 501), row(2, 9000, real, 502))
+  check("Forever: reads on below the resale price", B.state == "checking" and pages == 1, B.state)
+  MOCK.itemResults[10159][3] = row(4, 9100, real, 502)
+  MOCK.fire("ITEM_SEARCH_RESULTS_ADDED", base)
+  check("Forever: new copy of the same name warns", B.state == "ready" and B.text:find("No longer pays") and B.check.result.rival == 9100, B.text)
+  buy(row(2, 9000, real, 502), row(5, 9100, nil, 502), row(3, 25000, knight, 501))
+  check("Forever: a row without a link is only unsure", B.actionLabel == "Buy" and B.text:find("couldn't check every listing"), B.text)
+  B:Cancel()
+  G.Scanner.ahOpen = wasOpen
+  AH.HasFullItemSearchResults, AH.RequestMoreItemSearchResults, MOCK.itemResults = savedFull, savedMore, {}
   -- leave nothing behind for the tests that count listings
   for _, t in ipairs({ G.db.prices, G.db.history, G.db.cheap }) do t[k], t[kn] = nil, nil end
   G.db.suffixNames = nil
@@ -1135,6 +1158,114 @@ do
   MOCK.fire("ITEM_SEARCH_RESULTS_UPDATED", { itemID = 30010, itemSuffix = 0 })
   check("picks the right name", G.Buyer.state == "ready" and G.Buyer.pick.auctionID == 3)
   G.Buyer:Cancel()
+
+  -- recheck before buying: a new cheaper copy can make the resale not worth it
+  do
+    local B, base = G.Buyer, { itemID = 30010, itemSuffix = 0 }
+    local function live(...) MOCK.itemResults[30010] = { ... } end
+    local function copy(id, buyout, n, extra)
+      local a = { auctionID = id, buyoutAmount = buyout, quantity = 1, itemLink = link(30010, n or names[1]) }
+      for k, v in pairs(extra or {}) do a[k] = v end
+      return a
+    end
+    local function results(key) MOCK.fire("ITEM_SEARCH_RESULTS_UPDATED", key or base) end
+    local function bids() local c = 0; for _, x in ipairs(MOCK.calls) do if x:find("^bid:") then c = c + 1 end end return c end
+    -- the scan had copies at 27000 and 90000, so the plan is to resell at 89999
+    local d = row(wand)
+    local function buy(...)
+      B:Cancel(); live(...)
+      B:Start(wand, { maxUnit = math.floor(d.maxBuy) + 1, qty = 1, reason = "names", deal = d.deal })
+      results()
+    end
+    check("row carries what the recheck needs", d.deal.resale == 89999 and #d.deal.known == 2, d.deal.resale)
+    local before = bids()
+
+    buy(copy(3, 27000), copy(4, 90000))
+    check("nothing new: normal buy", B.state == "ready" and B.actionLabel == "Buy" and not B.text:find("No longer pays"), B.text)
+    buy(copy(3, 27000), copy(5, 28000), copy(4, 90000))
+    check("new cheaper copy: warned, no button yet", B.state == "ready" and B.text:find("No longer pays") and B.actionLabel == nil, B.text)
+    check("numbers after the AH cut", B.check.result.rival == 28000 and math.abs(B.check.result.net - 27999 * 0.95) < 0.01, B.check.result.net)
+    B:Action()
+    check("a click meant for Buy can't land on the warning", bids() == before)
+    MOCK.flush(1)
+    check("then you can still choose to buy", B.actionLabel == "Buy anyway")
+    check("the recheck never buys by itself", bids() == before)
+    B:Action()
+    check("buy anyway is your click", MOCK.calls[#MOCK.calls] == "bid:3@27000" and bids() == before + 1, MOCK.calls[#MOCK.calls])
+
+    -- break-even: 27000 / 0.95 = 28421.05, and you list 1c under the other copy
+    buy(copy(3, 27000), copy(5, 28422))
+    check("1c short of break-even warns", not B.check.result.pays)
+    buy(copy(3, 27000), copy(5, 28423))
+    check("just over break-even doesn't", B.check.result.pays and B.actionLabel == "Buy")
+    local savedCut = G.settings.ahCut
+    G.settings.ahCut = 0.15
+    buy(copy(3, 27000), copy(5, 30000))
+    check("uses the AH cut from settings", not B.check.result.pays)
+    G.settings.ahCut = savedCut
+
+    buy(copy(3, 27000), copy(5, 100, names[8]))
+    check("another name isn't competition", B.actionLabel == "Buy" and B.check.result.pays)
+    buy(copy(3, 27000), copy(5, 27500, nil, { containsOwnerItem = true }))
+    check("your own listing isn't competition", B.actionLabel == "Buy")
+    buy(copy(3, 27000), { auctionID = 5, quantity = 1, minBid = 100, itemLink = link(30010, names[1]) })
+    check("bid-only auction isn't competition", B.actionLabel == "Buy")
+    G.db.suffixNames[-91] = "of Healing"
+    buy(copy(3, 27000), copy(5, 28000, { -91, "of Healing" }))
+    check("same name under a second id is", not B.check.result.pays)
+    buy(copy(3, 27000), { auctionID = 5, buyoutAmount = 27500, quantity = 1 })
+    check("says so when a cheap listing has no name", B.actionLabel == "Buy" and B.text:find("couldn't check every listing"), B.text)
+
+    -- a copy the scan already had isn't news; a second one at the same price is
+    local two = { resale = 80000, known = { 27000, 27500 } }
+    local function pays(...) return N.Recheck(wand, two, { ... }, 27000, 3).pays end
+    check("a deal the scan already had doesn't warn", pays(copy(3, 27000), copy(5, 27500)))
+    check("a second one at that price does", not pays(copy(3, 27000), copy(5, 27500), copy(6, 27500)))
+    check("another at the price you pay does", not pays(copy(3, 27000), copy(5, 27000)))
+
+    -- long lists: read the next page before offering to buy
+    MOCK.nextPage = true
+    buy(copy(3, 27000))
+    check("asks for more listings first", B.state == "checking" and B.actionLabel == nil and MOCK.calls[#MOCK.calls] == "more:30010", B.state)
+    B:Action()
+    check("can't buy while checking", bids() == before + 1)
+    live(copy(3, 27000), copy(5, 28000)); MOCK.nextPage = false
+    MOCK.fire("ITEM_SEARCH_RESULTS_ADDED", base)
+    check("warns about a copy on the next page", B.state == "ready" and B.text:find("No longer pays"), B.text)
+    MOCK.nextPage = true
+    buy(copy(3, 27000))
+    MOCK.flush(4)
+    check("no answer: says it couldn't check everything", B.actionLabel == "Buy" and B.text:find("couldn't check every listing"), B.text)
+    MOCK.nextPage = false
+
+    -- the price sat there a while: the click looks again instead of buying
+    buy(copy(3, 27000))
+    MOCK.now = MOCK.now + 60
+    live(copy(3, 27000), copy(5, 28000))
+    B:Action()
+    check("old check: the click searches again", B.state == "searching" and bids() == before + 1, B.state)
+    results(); MOCK.flush(1)
+    check("and finds the new copy", B.actionLabel == "Buy anyway")
+    MOCK.now = MOCK.now - 60
+
+    -- both ways of buying from the item window check too
+    B:Cancel()
+    G.ItemView:Open(wand, { dealMax = d.maxBuy, resale = d.resale, source = "names", deal = d.deal })
+    G.ItemView.dealsButton:Click(); results(); MOCK.flush(1)
+    check("Buy deals warns", B.actionLabel == "Buy anyway", B.text)
+    G.ItemView:BuyRow({ auctionID = 3, unit = 27000, qty = 1 }); results(); MOCK.flush(1)
+    check("clicking a listing warns", B.actionLabel == "Buy anyway" and B.pick.auctionID == 3, B.text)
+    B:Cancel()
+    G.UI:Show("names")
+    local opts
+    local savedS = B.Start
+    B.Start = function(_, _, o) opts = o end
+    MOCK.shift = true
+    for _, rb in ipairs(page.list.rows) do if rb.data and rb.data.key == wand then rb:Click("LeftButton") end end
+    MOCK.shift = false
+    B.Start = savedS
+    check("Shift+click passes the deal on", opts and opts.deal and opts.deal.resale == 89999)
+  end
 
   -- too little data: no guess
   MOCK.replicate = { { name = "Relic 30001", count = 1, id = 30001, link = link(30001, names[1]), buyout = 100 } }

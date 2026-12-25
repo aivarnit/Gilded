@@ -264,7 +264,8 @@ end)
 
 -- ---------------------------------------------------------------- deals
 -- Named gear listed under its estimated value. Rows: { key, name, qty, cheapest, resale, net,
--- profit, ret, deposit, est, conf, sold, maxBuy, nextListing, miss = { field = true } }.
+-- profit, ret, deposit, est, conf, sold, maxBuy, nextListing, miss = { field = true },
+-- deal = what Recheck needs just before buying }.
 -- profit is for ONE item that sells, after the AH cut. The deposit isn't part of it: you get it
 -- back on a sale and lose it if the listing expires, but you need the gold to list at all.
 function N:Deals()
@@ -296,7 +297,8 @@ function N:Deals()
         -- sell just under the next listing that isn't itself a deal
         local resale, nextListing = est.price, nil
         local from = math.max(limit(resale), cheapest)
-        for _, p in ipairs(rivals[G.BaseID(key) .. "|" .. N.NameOf(key)]) do
+        local known = rivals[G.BaseID(key) .. "|" .. N.NameOf(key)]
+        for _, p in ipairs(known) do
           if p > from then nextListing = p; break end
         end
         if nextListing and nextListing - 1 < resale then resale = nextListing - 1 end
@@ -314,7 +316,8 @@ function N:Deals()
             local sales = G.Prices:Sales(key)
             out[#out + 1] = { key = key, name = N.NameOf(key), qty = math.max(qty, 1), cheapest = cheapest, resale = resale,
               net = net, profit = profit, ret = profit / cheapest, deposit = deposit, est = est, conf = est.conf,
-              sold = sales and sales.perDay, maxBuy = maxBuy, nextListing = nextListing, miss = miss, near = misses > 0 }
+              sold = sales and sales.perDay, maxBuy = maxBuy, nextListing = nextListing, miss = miss, near = misses > 0,
+              deal = { resale = resale, known = known } }
           end
         end
       end
@@ -326,4 +329,41 @@ function N:Deals()
     return a.key < b.key
   end)
   return out, hidden
+end
+
+-- ---------------------------------------------------------------- recheck before buying
+-- Does buying one at `cost` still pay, given what's listed right now? Copies the scan already
+-- had are part of the deal's resale price, so only copies that weren't there lower it (matched
+-- by price: scans have no auction ids).
+-- deal = { resale =, known = { prices in the scan } }; rows = live search results.
+-- Returns { pays, resale, net, rival = cheapest new copy or nil, unsure = cheap rows whose
+-- name the game didn't give }.
+function N.Recheck(key, deal, rows, cost, auctionID)
+  local cut, base, name = G.settings.ahCut or 0.05, G.BaseID(key), N.NameOf(key)
+  local known = {}
+  for _, p in ipairs(deal.known or {}) do known[p] = (known[p] or 0) + 1 end
+  local function isNew(price)
+    if (known[price] or 0) > 0 then known[price] = known[price] - 1; return false end
+    return true
+  end
+  isNew(cost) -- the copy being bought uses up its own place in the scan
+  local function netAfter(price) return math.min(deal.resale, price - 1) * (1 - cut) end
+  local rival, unsure = nil, 0
+  for _, r in ipairs(rows) do
+    local price = r.buyoutAmount
+    if price and price > 0 and r.auctionID ~= auctionID and not r.containsOwnerItem then
+      local rowKey = r.itemLink and G.KeyFromLink(r.itemLink)
+      local same = false
+      if rowKey then -- the client can use two ids for one name, so compare names too
+        same = rowKey == key or (name ~= nil and G.BaseID(rowKey) == base and N.NameOf(rowKey) == name)
+      elseif netAfter(price) <= cost then
+        unsure = unsure + 1
+      end
+      if same and isNew(price) and (not rival or price < rival) then rival = price end
+    end
+  end
+  local resale = deal.resale
+  if rival and rival - 1 < resale then resale = rival - 1 else rival = nil end
+  local net = resale * (1 - cut)
+  return { pays = net > cost, resale = resale, net = net, rival = rival, unsure = unsure }
 end

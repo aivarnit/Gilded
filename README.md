@@ -70,6 +70,8 @@ Named Gear     Random-name gear ("of the Bear", "of Healing") listed for less th
                afford to list it), and how sure it is. Values are
                estimates from asking prices. Needs in-game scans: the live feed
                doesn't include the names. Click for the chart, Shift+click to buy.
+               Before you buy, it looks at what's listed right now and warns you if
+               a new cheaper copy means the resale no longer pays after the AH cut.
 
 Crafting       Every recipe you know (open each profession window once so Gilded
                can learn it), ranked by profit. It shows profit selling on the AH

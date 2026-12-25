@@ -1071,9 +1071,9 @@ UI.builders.names = function(page)
     { title = "Sold/day", width = 56, align = "RIGHT", text = function(r) return (G.Prices:SalesCell(r.key, r.qty)) end, sort = function(r) return r.sold end },
   }, function(r)
     if IsShiftKeyDown() then
-      G.Buyer:Start(r.key, { maxUnit = math.floor(math.max(r.maxBuy, r.cheapest)) + 1, qty = 1, reason = "names" })
+      G.Buyer:Start(r.key, { maxUnit = math.floor(math.max(r.maxBuy, r.cheapest)) + 1, qty = 1, reason = "names", deal = r.deal })
     else
-      G.ItemView:Open(r.key, { dealMax = math.max(r.maxBuy, r.cheapest), resale = r.resale, source = "names" })
+      G.ItemView:Open(r.key, { dealMax = math.max(r.maxBuy, r.cheapest), resale = r.resale, source = "names", deal = r.deal })
     end
   end, function(r, tt)
     local e = r.est
