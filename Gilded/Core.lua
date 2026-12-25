@@ -3,7 +3,7 @@ local ADDON, G = ...
 G = G or {}
 _G.Gilded = G
 G.name = ADDON or "Gilded"
-G.version = "1.10.0"
+G.version = "1.11.0"
 
 local DEFAULTS = {
   prices = {},       -- [itemID] = { min, market, qty, t }   (from your own in-game scans)
@@ -33,6 +33,12 @@ local DEFAULTS = {
       minDays = 3,         -- days of price history needed (0 = allow today's market)
       steady = true,       -- skip items whose daily price swings more than 2x
       minTotal = 10000,    -- total profit of the flip at least this many copper (1g)
+    },
+    names = {              -- Named Gear filters (also on the tab)
+      maxPrice = 0,        -- skip gear listed above this (copper, 0 = any)
+      minProfit = 0.60,    -- profit after cut and deposit, as a share of the price
+      minConf = 2,         -- 1 = any estimate, 2 = medium or better, 3 = high only
+      near = false,        -- also show gear that misses just one of these
     },
     itemView = true,       -- open Gilded's item window when you pick an item in the AH
     autoScan = true,       -- full scan when you open the AH (if 15 min have passed)
@@ -466,6 +472,7 @@ SlashCmdList.GILDED = function(msg)
   elseif cmd == "scan" then G.Scanner:Start(true)
   elseif cmd == "flips" then G.UI:Show("flips")
   elseif cmd == "ahflips" then G.UI:Show("ahflips")
+  elseif cmd == "names" then G.UI:Show("names")
   elseif cmd == "craft" then G.UI:Show("craft")
   elseif cmd == "shop" then G.UI:Show("shop")
   elseif cmd == "ledger" then G.UI:Show("ledger")
@@ -483,7 +490,7 @@ SlashCmdList.GILDED = function(msg)
     G:Print(G.ItemName(id) .. ": min " .. G.Money(p and p.min) .. ", market " .. G.Money(p and p.market)
       .. ", vendor " .. G.Money(G.Vendor:Sell(id)) .. (p and (" (" .. p.src .. ", " .. G.Ago(p.t) .. ")") or ""))
   else
-    G:Print("/gilded [scan | flips | ahflips | craft | shop | ledger | bags | house | minimap | price <item> | diag]")
+    G:Print("/gilded [scan | flips | ahflips | names | craft | shop | ledger | bags | house | minimap | price <item> | diag]")
   end
 end
 

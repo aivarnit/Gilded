@@ -880,7 +880,7 @@ G.Scanner.listings = {}
 check("portrait frame", GildedFrame._template == "PortraitFrameTemplate")
 check("top tabs", GildedFrameTab1 and GildedFrameTab1._template == "PanelTopTabButtonTemplate")
 G.UI:Show("ledger")
-check("selected tab", GildedFrameTab5._selected == true and GildedFrameTab1._selected == false)
+check("selected tab", GildedFrameTab6._selected == true and GildedFrameTab1._selected == false)
 check("AH Flips tab right after Vendor Flips", GildedFrameTab2:GetText() == "AH Flips" and GildedFrameTab1:GetText() == "Vendor Flips")
 -- scrollbar drives the list
 local bigList = {}
@@ -931,6 +931,144 @@ MOCK.templates = { UIPanelButtonTemplate = true, UICheckButtonTemplate = true, I
 G.UI.frame, G.UI.pages, G.UI.tabButtons = nil, {}, nil
 local okFallback, errFallback = pcall(G.UI.Show, G.UI, "flips")
 check("fallback look builds", okFallback and G.UI.frame ~= nil and G.UI.pages.settings ~= nil, errFallback)
+
+-- ---------------------------------------------------------------- 1.11: named gear
+do
+  local N, F = G.Names, G.settings.names
+  check("name from link text", N.Extract("Iridium Chain of the Bear", "Iridium Chain") == "of the Bear")
+  check("name without the base item", N.Extract("Girdle of Might of Frozen Wrath") == "of Frozen Wrath")
+  check("name in another language", N.Extract("Kette des Baeren", "Kette") == "des Baeren")
+  check("plain item has no name", N.Extract("Linen Cloth", "Linen Cloth") == nil)
+
+  -- a market with known truth: 40 pieces, 8 names, asking prices scattered +-25%
+  math.randomseed(7)
+  local names = { { -1, "of Healing", 5 }, { -2, "of the Falcon", 3 }, { -3, "of the Bear", 1.5 }, { -4, "of the Owl", 1 },
+                  { -5, "of the Whale", 1 }, { -6, "of the Eagle", 1 }, { -7, "of Spirit", 0.5 }, { -8, "of the Gorilla", 0.4 } }
+  local function link(id, n) return ("|cff1eff00|Hitem:%d:0:0:0:0:0:%d:1:60|h[Relic %d %s]|h|r"):format(id, n[1], id, n[2]) end
+  local truth = {}
+  local function market()
+    MOCK.replicate, truth = {}, {}
+    for id = 30001, 30040 do
+      MOCK.items[id] = { name = "Relic " .. id, sell = 4000, stack = 1, quality = 2 }
+      local worth = 5000 * (1 + (id % 9))
+      for i, n in ipairs(names) do
+        if (id + i) % 3 ~= 0 then
+          truth[G.VariantKey(id, n[1])] = worth * n[3]
+          table.insert(MOCK.replicate, { name = "Relic " .. id, count = 1, id = id, link = link(id, n),
+            buyout = math.floor(worth * n[3] * (0.75 + math.random() * 0.5)) })
+        end
+      end
+    end
+  end
+  local function scan()
+    for k in pairs(G.db.prices) do if G.Suffix(k) ~= 0 then G.db.prices[k] = nil end end
+    G.Scanner.listings, G.Scanner.ahOpen, G.db.lastScan = {}, true, 0
+    G.Scanner:Start(true); MOCK.flush()
+  end
+  local function row(key) for _, r in ipairs((N:Deals())) do if r.key == key then return r end end end
+  market(); scan()
+  local n, bad, worst = 0, 0, 0
+  for key, want in pairs(truth) do
+    local e = N:Estimate(key)
+    if e then
+      local off = math.abs(math.log(e.price / want))
+      n = n + 1; worst = math.max(worst, off)
+      if off > math.log(1.5) then bad = bad + 1 end
+    end
+  end
+  check("values nearly every named item", n >= 200, n)
+  check("estimates within 1.5x of the truth", bad <= n * 0.05, bad .. "/" .. n .. " worst x" .. math.exp(worst))
+  local fair = N:Deals()
+  check("a fair market has almost no deals", #fair <= 2, #fair)
+
+  -- the wand from the video: right name, priced like any other
+  local wand = G.VariantKey(30010, -1)
+  local function price(key, copper)
+    for _, a in ipairs(MOCK.replicate) do if G.KeyFromLink(a.link) == key then a.buyout = copper end end
+  end
+  price(wand, 27000) -- worth about 125000
+  scan()
+  local r = row(wand)
+  check("underpriced name found", r ~= nil and r.name == "of Healing" and r.cheapest == 27000, r and r.cheapest)
+  check("its own low price doesn't drag the estimate", r and r.est.price > 80000, r and r.est.price)
+  check("profit is after the AH cut", r and math.abs(r.profit - (r.resale * 0.95 - 27000)) < 1)
+
+  -- one absurd listing must not create deals or move values
+  local before = r.est.price
+  price(G.VariantKey(30010, -3), 99990000)
+  scan()
+  r = row(wand)
+  check("troll listing barely moves the estimate", r and r.est.price < before * 1.35 and r.est.price > before / 1.35, r and r.est.price / before)
+  local fake = 0
+  for _, d in ipairs((N:Deals())) do if d.key ~= wand then fake = fake + 1 end end
+  check("troll listing makes no fake deals", fake <= 2, fake)
+
+  -- filters and near misses
+  F.maxPrice = 10000
+  local _, hid = N:Deals()
+  check("price filter hides it", row(wand) == nil and hid.price >= 1)
+  F.near = true
+  check("near miss shown with the reason", row(wand) and row(wand).near and row(wand).miss.price == true)
+  F.maxPrice, F.near = 0, false
+
+  -- a second listing of the same thing caps the resell price
+  table.insert(MOCK.replicate, { name = "Relic 30010", count = 1, id = 30010, link = link(30010, names[1]), buyout = 90000 })
+  scan()
+  r = row(wand)
+  check("resell price capped by the next listing", r and r.resale == 89999, r and r.resale)
+
+  -- deposit is learned from the game and taken off the profit
+  local noDeposit = r.profit
+  MOCK.bags = { [0] = { [1] = { id = 30020, count = 1 } } }
+  ItemLocation = { CreateFromBagAndSlot = function(_, b, s) return { b, s } end }
+  C_AuctionHouse.CalculateItemDeposit = function() return 1200 end -- 30% of 4000
+  N:LearnDeposit()
+  r = row(wand)
+  check("deposit learned", r and r.deposit == 1200 and math.abs(noDeposit - r.profit - 1200) < 1, r and r.deposit)
+
+  -- live feed loaded, but it has no names: that's unknown, not "nothing sells"
+  local savedSync, savedHouse = GildedSyncData, G.settings.house
+  GildedSyncData = { time = MOCK.now, salesSince = MOCK.now - 86400, houses = { [77] = { name = "T", items = { [30010] = { 1, 1, 1, 0, 0, 2, 9 } } } } }
+  G.settings.house = 77
+  check("feed without names isn't zero sales", (G.Prices:Sales(wand) or {}).src ~= "feed" and G.Prices:Sales(30010).perDay == 9)
+  GildedSyncData, G.settings.house = savedSync, savedHouse
+
+  -- page renders, and clicking buys the right name only
+  G.UI:Show("names")
+  local page = G.UI.pages.names
+  check("named gear page renders", not (page.errText and page.errText._shown) and #page.list.data >= 1, page.errText and page.errText:GetText())
+  G.Buyer:Start(wand, { maxUnit = 50000, qty = 1 })
+  MOCK.itemResults[30010] = { { auctionID = 1, buyoutAmount = 100, quantity = 1 } }
+  MOCK.fire("ITEM_SEARCH_RESULTS_UPDATED", { itemID = 30010, itemSuffix = 0 })
+  check("won't buy a listing whose name is unknown", G.Buyer.state ~= "ready", G.Buyer.state)
+  G.Buyer:Start(wand, { maxUnit = 50000, qty = 1 })
+  MOCK.itemResults[30010] = { { auctionID = 2, buyoutAmount = 100, quantity = 1, itemLink = link(30010, names[8]) },
+                              { auctionID = 3, buyoutAmount = 27000, quantity = 1, itemLink = link(30010, names[1]) } }
+  MOCK.fire("ITEM_SEARCH_RESULTS_UPDATED", { itemID = 30010, itemSuffix = 0 })
+  check("picks the right name", G.Buyer.state == "ready" and G.Buyer.pick.auctionID == 3)
+  G.Buyer:Cancel()
+
+  -- too little data: no guess
+  MOCK.replicate = { { name = "Relic 30001", count = 1, id = 30001, link = link(30001, names[1]), buyout = 100 } }
+  scan()
+  for k in pairs(G.db.history) do if G.Suffix(k) ~= 0 then G.db.history[k] = nil end end
+  G:Fire("PRICES_UPDATED")
+  local _, h = N:Deals()
+  check("no guess without data", N:Estimate(G.VariantKey(30001, -1)) == nil and h.unknown == 1)
+
+  -- speed with a busy auction house
+  MOCK.replicate = {}
+  for id = 31001, 32500 do
+    MOCK.items[id] = { name = "Relic " .. id, sell = 4000, stack = 1 }
+    for i = 1, 4 do local n = names[(id + i * 3) % 8 + 1]
+      table.insert(MOCK.replicate, { name = "Relic " .. id, count = 1, id = id, link = link(id, n), buyout = 10000 + (id * i) % 7000 }) end
+  end
+  scan()
+  G:Fire("PRICES_UPDATED")
+  local t = os.clock()
+  N:Deals()
+  print(("named gear: 6000 auctions valued in %.2fs"):format(os.clock() - t))
+end
 
 print(("%d passed, %d failed"):format(passed, failed))
 return failed

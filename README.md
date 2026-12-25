@@ -63,6 +63,13 @@ Vendor Flips   Every auction priced BELOW what a vendor pays for it, sorted by
                buys only the units under vendor price, never your own listings,
                and cancels if the price changes before you confirm.
 
+Named Gear     Random-name gear ("of the Bear", "of Healing") listed for less than its
+               name is worth. Gilded learns what each name adds from all the gear
+               you scan, so it can value a combination that's rarely listed. Shows
+               the price after the AH cut and deposit, and how sure it is. Values are
+               estimates from asking prices. Needs in-game scans: the live feed
+               doesn't include the names. Click for the chart, Shift+click to buy.
+
 Crafting       Every recipe you know (open each profession window once so Gilded
                can learn it), ranked by profit. It shows profit selling on the AH
                (after the AH cut) and selling to a vendor. Mats are priced at the
@@ -99,7 +106,7 @@ Minimap        Left-click opens Gilded, right-click opens settings, drag to move
                The tooltip shows bag value and today's profit. /gilded minimap
                hides or shows it.
 
-Commands       /gilded  scan | flips | craft | shop | ledger | bags | house |
+Commands       /gilded  scan | flips | ahflips | names | craft | shop | ledger | bags | house |
                minimap | price <item name or link> | diag
 
 Something wrong? /gilded diag prints the client version, the last scan result
@@ -109,8 +116,8 @@ and any errors. Paste that when reporting a problem.
 4. GOOD TO KNOW
 ---------------
 - Every purchase needs your click. That's a Blizzard rule, and it's safer.
-- Item prices are grouped by item ID, so random-enchant gear ("of the Bear")
-  shares one price.
+- Random-enchant gear ("of the Bear") is priced per name from your own scans.
+  The live feed lumps all names of an item together.
 - Vendor prices for mats sold by NPCs (thread, vials, flux, dyes) are learned
   the first time you open a merchant that sells them. Until then those mats are
   priced from the AH.

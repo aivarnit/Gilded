@@ -311,7 +311,7 @@ UI.List = List
 
 -- ---------------------------------------------------------------- main frame
 local ICON = "Interface\\Icons\\INV_Misc_Coin_02"
-local TABS = { { "flips", "Vendor Flips" }, { "ahflips", "AH Flips" }, { "craft", "Crafting" }, { "shop", "Shopping" },
+local TABS = { { "flips", "Vendor Flips" }, { "ahflips", "AH Flips" }, { "names", "Named Gear" }, { "craft", "Crafting" }, { "shop", "Shopping" },
                { "ledger", "Ledger" }, { "bags", "Bags" }, { "settings", "Settings" } }
 
 function UI:Build()
@@ -433,7 +433,7 @@ function UI:Build()
   -- search: a box at the top right, results on their own page
   local sbTemplate = pickTemplate({ "SearchBoxTemplate", "InputBoxTemplate" })
   local sb = CreateFrame("EditBox", "GildedSearchBox", f, sbTemplate)
-  sb:SetSize(160, 20)
+  sb:SetSize(120, 20) -- leaves room for the tabs
   sb:SetPoint("TOPRIGHT", f, "TOPRIGHT", -14, hasPortrait and -34 or -30)
   sb:SetAutoFocus(false)
   local hint = type(sb.Instructions) == "table" and sb.Instructions or nil
@@ -723,7 +723,7 @@ function UI:RefreshBuyBar()
     if B.actionLabel then self.buyAction:SetText(B.actionLabel) end
     self.buyCancel:Show()
   else
-    local buyable = self.current == "flips" or self.current == "ahflips" or self.current == "shop" or self.current == "item"
+    local buyable = self.current == "flips" or self.current == "ahflips" or self.current == "names" or self.current == "shop" or self.current == "item"
     if not buyable then self.buyText:SetText("")
     else self.buyText:SetText(G.Scanner.ahOpen and (GRAY .. "Click a row to buy it.|r") or (GRAY .. "Open the auction house to buy from these lists.|r")) end
     self.buyAction:Hide()
@@ -1012,6 +1012,108 @@ UI.builders.ahflips = function(page)
     elseif page.emptyTip then
       page.emptyTip:Hide()
     end
+  end
+end
+
+UI.builders.names = function(page)
+  local F = G.settings.names
+  local scan = Button(page, "Scan now", 100, function() G.Scanner:Start(true) end)
+  scan:SetPoint("TOPLEFT", 0, 0)
+  local status = Label(page, "", "small")
+  status:SetPoint("LEFT", scan, "RIGHT", 10, 0)
+  status:SetPoint("RIGHT", page, "RIGHT", 0, 0)
+
+  local function changed() page:Refresh() end
+  local filters = {
+    { 130, function() return { { 0, "Price: any" }, { 5000, "Price: <= 50s" }, { 10000, "Price: <= 1g" }, { 50000, "Price: <= 5g" }, { 200000, "Price: <= 20g" }, { 400000, "Price: <= 40g" }, { 1000000, "Price: <= 100g" } } end,
+      function() return F.maxPrice end, function(v) F.maxPrice = v; changed() end },
+    { 130, function() return { { 0.3, "Profit: 30%+" }, { 0.6, "Profit: 60%+" }, { 1, "Profit: 100%+" }, { 2, "Profit: 200%+" } } end,
+      function() return F.minProfit end, function(v) F.minProfit = v; changed() end },
+    { 160, function() return { { 1, "Sure: any" }, { 2, "Sure: medium+" }, { 3, "Sure: high only" } } end,
+      function() return F.minConf end, function(v) F.minConf = v; changed() end },
+  }
+  local prev
+  for _, f in ipairs(filters) do
+    local c = Cycle(page, f[1], f[2], f[3], f[4])
+    if prev then c:SetPoint("LEFT", prev, "RIGHT", 4, 0) else c:SetPoint("TOPLEFT", 0, -28) end
+    prev = c
+  end
+  local near = Check(page, "Show near misses", function() return F.near end, function(v) F.near = v; changed() end)
+  near:SetPoint("LEFT", prev, "RIGHT", 6, 0)
+
+  local summary = Label(page, "")
+  summary:SetPoint("TOPLEFT", 0, -56)
+  summary:SetPoint("RIGHT", page, "RIGHT", 0, 0)
+  summary:SetJustifyH("LEFT")
+  summary:SetWordWrap(false)
+
+  local function pct(x) return math.floor(x * 100 + 0.5) .. "%" end
+  local list = List(page, {
+    { title = "Item", width = 226, text = function(r) return itemCell(r.key) end, sort = function(r) return select(2, G.ItemName(r.key)) or "" end },
+    { title = "Buy now", width = 80, align = "RIGHT", text = function(r) return (r.miss.price and RED or "") .. G.MoneyShort(r.cheapest) .. (r.miss.price and "|r" or "") end, sort = function(r) return r.cheapest end },
+    { title = "Sells at", width = 84, align = "RIGHT", text = function(r) return "~" .. G.MoneyShort(r.resale) end, sort = function(r) return r.resale end },
+    { title = "Deposit", width = 70, align = "RIGHT", text = function(r) return r.deposit and G.MoneyShort(r.deposit) or GRAY .. "?|r" end, sort = function(r) return r.deposit end },
+    { title = "Profit", width = 84, align = "RIGHT", text = function(r) return GREEN .. G.MoneyShort(r.profit) .. "|r" end, sort = function(r) return r.profit end },
+    { title = "Return", width = 56, align = "RIGHT", text = function(r) return (r.miss.profit and RED or GREEN) .. pct(r.ret) .. "|r" end, sort = function(r) return r.ret end },
+    { title = "Sure", width = 60, align = "RIGHT", text = function(r)
+        return (r.miss.conf and RED or (r.conf == 3 and GREEN or (r.conf == 2 and "|cffffd100" or GRAY))) .. G.Names.CONF_LABEL[r.conf] .. "|r" end, sort = function(r) return r.conf end },
+    { title = "Sold/day", width = 56, align = "RIGHT", text = function(r) return (G.Prices:SalesCell(r.key, r.qty)) end, sort = function(r) return r.sold end },
+  }, function(r)
+    if IsShiftKeyDown() then
+      G.Buyer:Start(r.key, { maxUnit = math.floor(math.max(r.maxBuy, r.cheapest)) + 1, qty = 1, reason = "names" })
+    else
+      G.ItemView:Open(r.key, { dealMax = math.max(r.maxBuy, r.cheapest), resale = r.resale, source = "names" })
+    end
+  end, function(r, tt)
+    local e = r.est
+    G.SetTooltipItem(tt, r.key)
+    tt:AddLine(" ")
+    if e.mult then
+      tt:AddDoubleLine("\"" .. r.name .. "\" is worth", ("x%.1f"):format(e.mult), 1, 1, 1, 1, 1, 1)
+      tt:AddLine(GRAY .. ("Learned from %d other pieces%s, and this piece under %d other names.|r"):format(e.pieces, e.mixed and " (other kinds of gear)" or "", e.others), 1, 1, 1, true)
+    end
+    if e.own then tt:AddDoubleLine("This exact item, " .. e.days .. " days", G.Money(e.own), 1, 1, 1, 1, 1, 1) end
+    tt:AddDoubleLine("Estimated value", G.Money(e.price), 1, 1, 1, 1, 1, 1)
+    if r.nextListing and r.resale < e.price then tt:AddDoubleLine("Next one listed", G.Money(r.nextListing), 1, 1, 1, 1, 1, 1) end
+    tt:AddDoubleLine("You'd get, after cut" .. (r.deposit and " and deposit" or ""), G.Money(r.net), 1, 1, 1, 1, 1, 1)
+    local gold = GetMoney()
+    if gold > 0 then
+      local share = r.cheapest / gold
+      tt:AddDoubleLine("Uses", (share > 0.25 and RED or "") .. pct(share) .. " of your gold" .. (share > 0.25 and "|r" or ""), 1, 1, 1, 1, 1, 1)
+    end
+    if not r.deposit then tt:AddLine(GRAY .. "Deposit unknown: open the auction house with a piece of unbound gear in your bags.|r", 1, 1, 1, true) end
+    tt:AddLine(GRAY .. "An estimate from asking prices, not a promise. Click for the chart and listings. Shift+click to buy one.|r", 1, 1, 1, true)
+  end)
+  list:SetPoint("TOPLEFT", 0, -74)
+  list:SetPoint("BOTTOMRIGHT", 0, 0)
+  local tip = page:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+  tip:SetPoint("CENTER", list, "CENTER", 0, 0)
+  tip:SetWidth(520)
+  page.list, page.tip = list, tip
+
+  function page:Refresh()
+    local S, last = G.Scanner, G.db.lastScanResult
+    local M = G.Names:Build()
+    status:SetText(GRAY .. (S.scanning and (S.status or "Scanning...") or ("Last scan: " .. (last and G.Ago(last.t) or "none")))
+      .. ("   Learned %d names from %d pieces of gear"):format(M.names, M.pieces)
+      .. ((last and (last.noLink or 0) > 0) and (". %d auctions weren't loaded yet; the next scan reads more"):format(last.noLink) or "") .. "|r")
+    local rows, hidden = G.Names:Deals()
+    local shown = 0
+    for _, r in ipairs(rows) do if not r.near then shown = shown + 1 end end
+    local parts = {}
+    for _, h in ipairs({ { hidden.unknown, "not enough data" }, { hidden.conf, "not sure enough" }, { hidden.profit, "under min profit" }, { hidden.price, "over price limit" } }) do
+      if h[1] > 0 then parts[#parts + 1] = h[1] .. " " .. h[2] end
+    end
+    summary:SetText(("%d underpriced names."):format(shown) .. (#parts > 0 and (GRAY .. "   Missed: " .. table.concat(parts, ", ") .. "|r") or ""))
+    list:SetData(rows)
+    if #rows > 0 then tip:Hide() return end
+    list.pager:SetText("")
+    local text
+    if M.names == 0 then text = "Gilded hasn't seen enough named gear yet. Open the auction house and let a scan finish; it learns more with every scan."
+    elseif hidden.unknown > 0 and hidden.conf == 0 and hidden.profit == 0 then text = "Still learning what these names are worth. Scan again on other days."
+    else text = "No named gear is listed far enough under its value right now. Tick \"Show near misses\", or set Sure to \"any\" (riskier)." end
+    tip:SetText(GRAY .. text .. "|r")
+    tip:Show()
   end
 end
 

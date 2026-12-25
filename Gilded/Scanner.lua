@@ -74,6 +74,7 @@ function S:Process()
   self.processing = true
   local total = C_AuctionHouse.GetNumReplicateItems() or 0
   local byItem, names = {}, G.db.nameToID
+  local noLink = 0 -- not loaded by the client yet, so a name on it can't be read
   local scanTime = time()
   local i = 0
   self.status = ("Reading %d auctions..."):format(total)
@@ -88,6 +89,7 @@ function S:Process()
       local link = C_AuctionHouse.GetReplicateItemLink and C_AuctionHouse.GetReplicateItemLink(i)
       local key = link and G.KeyFromLink(link)
       if key and (not itemID or G.BaseID(key) == itemID) then itemID = key end
+      if not link then noLink = noLink + 1 elseif key and G.Suffix(key) ~= 0 then G.Names.Learn(key, link) end
       if itemID and buyout and buyout > 0 and count and count > 0 then
         local list = byItem[itemID]
         if not list then list = {}; byItem[itemID] = list end
@@ -124,7 +126,7 @@ function S:Process()
       self.lastCount = total
       self.scanning, self.processing = false, false
       self.status = ("Scanned %d auctions, %d items."):format(total, n)
-      G.db.lastScanResult = { t = scanTime, auctions = total, items = n }
+      G.db.lastScanResult = { t = scanTime, auctions = total, items = n, noLink = noLink }
       G:Print(self.status)
       G.Prices:AutoMatch()
       local missing = {}

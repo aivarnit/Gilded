@@ -1,0 +1,325 @@
+-- Gilded: what the name on random-enchantment gear is worth ("of the Bear", "of Healing"...).
+-- The same wand can sell for 7g with one name and 36g with another, and most combinations are
+-- too rare to have a price history of their own. So Gilded learns two things from every piece
+-- of named gear you've scanned:
+--   * what each piece is worth, whatever its name;
+--   * how much each name multiplies that, separately for each kind of gear (cloth, wands...).
+-- Together they give a price for a combination that has hardly ever been listed. Everything
+-- uses medians, so one 9999g listing changes nothing, and an item never helps set its own
+-- estimate. These are asking prices, not sales, so they are estimates and shown as such.
+local _, G = ...
+G = G or _G.Gilded
+local N = {}
+G.Names = N
+
+local MAX_AGE = 14 * 86400 -- ignore prices older than this
+local MIN_NAME = 3         -- a name needs this many other pieces of gear before it counts
+local MIN_OTHERS = 2       -- and the piece itself this many listings under other names
+N.CONF_LABEL = { "Low", "Medium", "High" }
+
+-- ---------------------------------------------------------------- names
+-- "Iridium Chain of the Bear" -> "of the Bear". baseName is the plain item's name if known.
+function N.Extract(full, baseName)
+  if not full then return end
+  if baseName and #full > #baseName and full:sub(1, #baseName) == baseName then
+    local rest = full:sub(#baseName + 1):gsub("^[%s,]+", "")
+    if rest ~= "" then return rest end
+  end
+  return full:match("^.*%S (of .+)$") -- English fallback while the plain item isn't loaded
+end
+
+-- Suffix ids mean the same name on every item, so one small table covers all gear.
+function N.Learn(key, link)
+  local id = G.Suffix(key)
+  if id == 0 or not G.db then return end
+  G.db.suffixNames = G.db.suffixNames or {}
+  if G.db.suffixNames[id] then return end
+  local text = link and link:match("|h%[(.-)%]|h")
+  local base = G.ItemInfo(G.BaseID(key))
+  G.db.suffixNames[id] = N.Extract(text, base)
+end
+
+function N.NameOf(key)
+  local id = G.Suffix(key)
+  if id == 0 then return end
+  local known = G.db.suffixNames and G.db.suffixNames[id]
+  if known then return known end
+  local name = N.Extract(G.CachedName(key) or G.ItemInfo(key), (G.ItemInfo(G.BaseID(key))))
+  if name then
+    G.db.suffixNames = G.db.suffixNames or {}
+    G.db.suffixNames[id] = name
+  end
+  return name
+end
+
+-- "Armor:Cloth", "Weapon:Wand": a name can be great on cloth and worthless on plate.
+local instant = (C_Item and C_Item.GetItemInfoInstant) or GetItemInfoInstant
+local function kindOf(base)
+  if not instant then return "?" end
+  local _, class, sub = instant(base)
+  return (class or "?") .. ":" .. (sub or "?")
+end
+
+-- ---------------------------------------------------------------- the model
+local function median(t, low)
+  local n = #t
+  if n == 0 then return end
+  table.sort(t)
+  if n % 2 == 1 then return t[(n + 1) / 2] end
+  if low then return t[n / 2] end -- cautious: the lower of the middle two
+  return (t[n / 2] + t[n / 2 + 1]) / 2
+end
+
+local function push(t, k, v)
+  local l = t[k]
+  if not l then l = {}; t[k] = l end
+  l[#l + 1] = v
+end
+
+local model
+function N:Build()
+  if model then return model end
+  local M = { obs = {}, byBase = {}, byName = {}, pooled = {}, mult = {}, pieces = 0, names = 0 }
+  local cutoff, today = time() - MAX_AGE, G.Day()
+  for key, row in pairs(G.db.prices) do
+    if G.Suffix(key) ~= 0 and row[4] and row[4] >= cutoff then
+      local name = N.NameOf(key)
+      local price, src, days = G.Prices:Reference(key)
+      if name and price and price > 0 then
+        local base = G.BaseID(key)
+        local o = { key = key, base = base, name = name, kind = kindOf(base), log = math.log(price),
+                    own = src == "history" and price or nil, days = days or 0 }
+        o.group = o.kind .. "|" .. name
+        M.obs[key] = o
+        push(M.byBase, base, o)
+      end
+    end
+  end
+  -- a piece seen under one name only says nothing about what names are worth
+  local informative, kinds = {}, {}
+  for _, list in pairs(M.byBase) do
+    M.pieces = M.pieces + 1
+    if #list >= 2 then
+      for _, o in ipairs(list) do
+        informative[#informative + 1] = o
+        push(M.byName, o.group, o)
+        push(M.pooled, o.name, o)
+        push(kinds, o.kind, o)
+      end
+    end
+  end
+  for _ in pairs(M.pooled) do M.names = M.names + 1 end
+
+  -- alternate: value of each piece given the names, then of each name given the pieces
+  local mult, worth = M.mult, {}
+  for _ = 1, 8 do
+    for base, list in pairs(M.byBase) do
+      local t = {}
+      for i, o in ipairs(list) do t[i] = o.log - (mult[o.group] or 0) end
+      worth[base] = median(t)
+    end
+    for group, list in pairs(M.byName) do
+      local t = {}
+      for i, o in ipairs(list) do t[i] = o.log - worth[o.base] end
+      mult[group] = median(t)
+    end
+    -- "x1" means a typical name for that kind of gear
+    for _, list in pairs(kinds) do
+      local t = {}
+      for i, o in ipairs(list) do t[i] = mult[o.group] end
+      local mid = median(t)
+      local done = {}
+      for _, o in ipairs(list) do
+        if not done[o.group] then done[o.group] = true; mult[o.group] = mult[o.group] - mid end
+      end
+    end
+  end
+  for base, list in pairs(M.byBase) do
+    local t = {}
+    for i, o in ipairs(list) do t[i] = o.log - (mult[o.group] or 0) end
+    worth[base] = median(t)
+  end
+  for _, o in ipairs(informative) do o.resid = o.log - worth[o.base] end
+  -- sorted once here, so valuing each item is a short walk instead of a sort
+  for _, lists in ipairs({ M.byName, M.pooled }) do
+    for _, list in pairs(lists) do
+      table.sort(list, function(a, b) return a.resid < b.resid end)
+      local seen, n = {}, 0
+      for _, o in ipairs(list) do
+        if not seen[o.base] then seen[o.base] = true; n = n + 1 end
+      end
+      list.pieces, list.seen = n, seen
+    end
+  end
+  M.est, M.why = {}, {} -- Estimate results, until prices change
+  model = M
+  return M
+end
+G:Listen("PRICES_UPDATED", function() model = nil end)
+
+-- How much a name multiplies the price, learned from other pieces only. Needs enough of
+-- them; a premium based on few pieces is shrunk toward x1.
+local function nameValue(list, skipBase)
+  if not list then return nil, 0 end
+  local pieces = list.pieces - (list.seen[skipBase] and 1 or 0)
+  if pieces < MIN_NAME then return nil, pieces end
+  local n = #list
+  if list.seen[skipBase] then
+    for i = 1, #list do if list[i].base == skipBase then n = n - 1 end end
+  end
+  local lo, hi, at, first = math.floor((n + 1) / 2), math.floor(n / 2) + 1, 0, nil
+  local m
+  for i = 1, #list do
+    if list[i].base ~= skipBase then
+      at = at + 1
+      if at == lo then first = list[i].resid end
+      if at == hi then m = (first + list[i].resid) / 2; break end
+    end
+  end
+  if m > 0 then m = m * pieces / (pieces + 2) end
+  return m, pieces
+end
+
+-- Estimated price of a named item: { price, conf (1-3), mult, pieces, others, own, days, src }
+-- or nil plus "name" / "piece" when there isn't enough to go on.
+function N:Estimate(key)
+  local M = self:Build()
+  if M.est[key] ~= nil then return M.est[key] or nil, M.why[key] end
+  local est, why = self:Compute(M, key)
+  M.est[key], M.why[key] = est or false, why
+  return est, why
+end
+function N:Compute(M, key)
+  local base, name = G.BaseID(key), N.NameOf(key)
+  if not name then return nil, "name" end
+  local me = M.obs[key]
+  local own, days = me and me.own, me and me.days or 0
+  local est, why
+  local kind = kindOf(base)
+  local m, pieces = nameValue(M.byName[kind .. "|" .. name], base)
+  local mixed = false
+  if not m then
+    m, pieces = nameValue(M.pooled[name], base) -- the same name on other kinds of gear
+    mixed = true
+  end
+  if m then
+    local t = {}
+    for _, o in ipairs(M.byBase[base] or {}) do
+      if o.key ~= key then t[#t + 1] = o.log - (M.mult[o.group] or 0) end
+    end
+    local others = #t
+    if others >= MIN_OTHERS then
+      local conf = 1
+      if not mixed and pieces >= 5 and others >= 3 then conf = 2 end
+      if not mixed and pieces >= 10 and others >= 4 then conf = 3 end
+      est = { price = math.floor(math.exp(median(t, true) + m) + 0.5), conf = conf, mult = math.exp(m),
+              pieces = pieces, others = others, mixed = mixed, days = days, own = own, src = "names" }
+    else
+      why = "piece"
+    end
+  else
+    why = "name"
+  end
+  if own and days >= 3 then
+    -- its own price history is better evidence; when both exist, believe the lower one
+    if not est then est = { price = own, conf = 1, days = days, own = own, src = "history" }
+    else
+      if own < est.price then est.price, est.src = own, "history" end
+      est.conf = math.max(est.conf, 2)
+    end
+  end
+  return est, why
+end
+
+-- ---------------------------------------------------------------- deposit
+-- Learn what share of the vendor price the AH asks as deposit by asking the game about the
+-- most valuable listable item in your bags. No formula is hard-coded; unknown stays unknown.
+function N:LearnDeposit()
+  local AH = C_AuctionHouse
+  if not (AH and AH.CalculateItemDeposit and ItemLocation and ItemLocation.CreateFromBagAndSlot) then return end
+  local best, bag, slot = 0, nil, nil
+  for _, b in ipairs(G.Vendor.BagSlots()) do
+    for s = 1, (G.Vendor.GetNumSlots(b) or 0) do
+      local id, _, bound = G.Vendor.ItemAt(b, s)
+      local v = id and not bound and G.Vendor:Sell(id, true)
+      if v and v > best and G.MaxStack(id) == 1 then best, bag, slot = v, b, s end
+    end
+  end
+  if best < 100 then return end -- rounding would drown the answer
+  local ok, deposit = pcall(function()
+    return AH.CalculateItemDeposit(ItemLocation:CreateFromBagAndSlot(bag, slot), 2, 1) -- 2 = the middle duration
+  end)
+  if ok and type(deposit) == "number" and deposit > 0 then G.db.depositRate = deposit / best end
+end
+function N:Deposit(key)
+  local rate, v = G.db.depositRate, G.Vendor:Sell(key, true)
+  if rate and v then return math.max(1, math.floor(rate * v + 0.5)) end
+end
+G:Listen("AH", function(open)
+  if open then C_Timer.After(2, function() if G.Scanner.ahOpen then N:LearnDeposit() end end) end
+end)
+
+-- ---------------------------------------------------------------- deals
+-- Named gear listed under its estimated value. Rows: { key, name, qty, cheapest, resale, net,
+-- profit, ret, deposit, est, conf, sold, maxBuy, nextListing, miss = { field = true } }.
+-- profit is for ONE item, after the AH cut and (when known) the deposit.
+function N:Deals()
+  local F = G.settings.names
+  local cut, minGain = G.settings.ahCut or 0.05, G.settings.minFlipProfit or 0
+  local out, hidden = {}, { unknown = 0, price = 0, profit = 0, conf = 0 }
+  local current = G.Scanner:CurrentListings()
+  -- the same name on the same piece competes, even when the client uses two ids for it
+  local rivals = {}
+  for key, listings in pairs(current) do
+    if G.Suffix(key) ~= 0 then
+      local name = N.NameOf(key)
+      if name then
+        for _, l in ipairs(listings) do push(rivals, G.BaseID(key) .. "|" .. name, l[1]) end
+      end
+    end
+  end
+  for _, list in pairs(rivals) do table.sort(list) end
+
+  for key, listings in pairs(current) do
+    if G.Suffix(key) ~= 0 and #listings > 0 then
+      local est = self:Estimate(key)
+      if not est then hidden.unknown = hidden.unknown + 1
+      else
+        local cheapest = math.huge
+        for _, l in ipairs(listings) do cheapest = math.min(cheapest, l[1]) end
+        local deposit = self:Deposit(key)
+        local function limit(resale) return (resale * (1 - cut) - (deposit or 0)) / (1 + F.minProfit) end
+        -- sell just under the next listing that isn't itself a deal
+        local resale, nextListing = est.price, nil
+        local from = math.max(limit(resale), cheapest)
+        for _, p in ipairs(rivals[G.BaseID(key) .. "|" .. N.NameOf(key)]) do
+          if p > from then nextListing = p; break end
+        end
+        if nextListing and nextListing - 1 < resale then resale = nextListing - 1 end
+        local net = resale * (1 - cut) - (deposit or 0)
+        local profit, maxBuy = net - cheapest, limit(resale)
+        if profit > 0 and profit >= minGain then
+          local qty = 0
+          for _, l in ipairs(listings) do if l[1] <= maxBuy then qty = qty + l[2] end end
+          local miss, misses = {}, 0
+          local function fail(what) miss[what] = true; misses = misses + 1; hidden[what] = hidden[what] + 1 end
+          if (F.maxPrice or 0) > 0 and cheapest > F.maxPrice then fail("price") end
+          if profit / cheapest < F.minProfit then fail("profit") end
+          if est.conf < F.minConf then fail("conf") end
+          if misses == 0 or (F.near and misses == 1) then
+            local sales = G.Prices:Sales(key)
+            out[#out + 1] = { key = key, name = N.NameOf(key), qty = math.max(qty, 1), cheapest = cheapest, resale = resale,
+              net = net, profit = profit, ret = profit / cheapest, deposit = deposit, est = est, conf = est.conf,
+              sold = sales and sales.perDay, maxBuy = maxBuy, nextListing = nextListing, miss = miss, near = misses > 0 }
+          end
+        end
+      end
+    end
+  end
+  table.sort(out, function(a, b)
+    if a.near ~= b.near then return not a.near end
+    if a.profit ~= b.profit then return a.profit > b.profit end
+    return a.key < b.key
+  end)
+  return out, hidden
+end
