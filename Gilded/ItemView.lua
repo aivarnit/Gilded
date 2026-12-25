@@ -249,7 +249,7 @@ function IV:BuildPage(page)
 end
 
 -- ---------------------------------------------------------------- open
--- ctx = { dealMax = copper, resale = copper, source = "ahflip"|"ah"|"list", noSearch = bool }
+-- ctx = { dealMax = copper, resale = copper, source = "ahflip"|"names"|"ah"|"list", noSearch = bool }
 function IV:Open(itemID, ctx)
   if not itemID then return end
   self.itemID = itemID

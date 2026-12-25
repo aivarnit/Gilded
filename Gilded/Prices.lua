@@ -326,6 +326,9 @@ G:On("PLAYER_LOGIN", function() C_Timer.After(5, function() P:RecordSyncHistory(
 local salesOut = {}
 function P:Sales(itemID)
   local s, house = _G.GildedSyncData, self:ActiveHouse()
+  -- Blizzard's data often leaves out the name on random-enchantment gear. A named item that
+  -- isn't in the feed is unknown there, not unsold: use your own scans instead.
+  if s and house and G.Suffix(itemID) ~= 0 and not s.houses[house].items[itemID] then s = nil end
   if s and house and s.salesSince and s.time and s.time > s.salesSince then
     local hours = (s.time - s.salesSince) / 3600
     if hours >= 0.9 then

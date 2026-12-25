@@ -207,10 +207,18 @@ def base_id(key):
     return int(key) % VKEY
 
 
+# Every field Blizzard sends about an auctioned item, with how often it was set. Logged once per
+# run: named gear needs "rand" (or whatever Blizzard calls it), and this shows if it's there.
+item_fields = {}
+
+
 def collect_listings(payload, into, auctions=None):
     for a in (payload or {}).get("auctions", []):
         item = a.get("item") or {}
         item_id = item.get("id")
+        for field, value in item.items():
+            if value:
+                item_fields[field] = item_fields.get(field, 0) + 1
         if item_id:
             item_id = variant_key(item_id, item.get("rand"))
         qty = a.get("quantity") or 1
@@ -760,6 +768,8 @@ def collect_houses(api, ruleset, wanted="all", use_state=False):
             raw[hid] = (name, listings, auctions if fresh else None)
         log(f"House {hid} {name}: {sum(len(v) for v in listings.values())} listings, {len(listings)} items"
             f" (HTTP {'/'.join(str(x) for x in statuses)})")
+    if item_fields:
+        log("Item fields from Blizzard: " + ", ".join(f"{k} ({n})" for k, n in sorted(item_fields.items())))
     if use_state and changed:
         save_json("state.json", state)
     return raw, changed
