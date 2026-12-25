@@ -245,6 +245,8 @@ days = {D: [100, 90, 5], D + 1: [120, 120, 7]}
 assert gs.pack_days(days) == "g1s.2s.2i.5;g1t.3c..7" and gs.unpack_days(gs.pack_days(days)) == days
 assert gs.pack_days(days, 1) == "g1t.3c..7"
 hfeed = lambda t, lo, mk, q: {"time": t, "region": "us", "houses": {"110": {"name": "A", "items": {"2589": [lo, mk, q, 0, 0], "77": [0, 0, 0, 0, 0]}}}}
+# GitHub Actions sets this, which would pull the real published history into the test
+os.environ.pop("GITHUB_REPOSITORY", None)
 hp = os.path.join(tmp, "hist", "history-us.json.gz")
 gs.write_gz(gs.SEED_PATH, {"format": 1, "time": 1, "region": "us", "houses": {"110": {"name": "A", "items": {
     "2589": gs.pack_days({D - 3: [50, 50, 1], D - 60: [1, 1, 1]})}}}})
