@@ -3,7 +3,7 @@ local ADDON, G = ...
 G = G or {}
 _G.Gilded = G
 G.name = ADDON or "Gilded"
-G.version = "1.11.1"
+G.version = "1.12.0"
 
 local DEFAULTS = {
   prices = {},       -- [itemID] = { min, market, qty, t }   (from your own in-game scans)
@@ -40,6 +40,7 @@ local DEFAULTS = {
       minConf = 2,         -- 1 = any estimate, 2 = medium or better, 3 = high only
       near = false,        -- also show gear that misses just one of these
     },
+    sellDuration = 3,      -- Sell tab: 1 = 2h, 2 = 8h, 3 = 24h
     itemView = true,       -- open Gilded's item window when you pick an item in the AH
     autoScan = true,       -- full scan when you open the AH (if 15 min have passed)
     tooltip = true,
@@ -473,6 +474,7 @@ SlashCmdList.GILDED = function(msg)
   elseif cmd == "flips" then G.UI:Show("flips")
   elseif cmd == "ahflips" then G.UI:Show("ahflips")
   elseif cmd == "names" then G.UI:Show("names")
+  elseif cmd == "sell" then G.UI:Show("sell")
   elseif cmd == "craft" then G.UI:Show("craft")
   elseif cmd == "shop" then G.UI:Show("shop")
   elseif cmd == "ledger" then G.UI:Show("ledger")
@@ -490,7 +492,7 @@ SlashCmdList.GILDED = function(msg)
     G:Print(G.ItemName(id) .. ": min " .. G.Money(p and p.min) .. ", market " .. G.Money(p and p.market)
       .. ", vendor " .. G.Money(G.Vendor:Sell(id)) .. (p and (" (" .. p.src .. ", " .. G.Ago(p.t) .. ")") or ""))
   else
-    G:Print("/gilded [scan | flips | ahflips | names | craft | shop | ledger | bags | house | minimap | price <item> | diag]")
+    G:Print("/gilded [scan | flips | ahflips | names | craft | shop | sell | ledger | bags | house | minimap | price <item> | diag]")
   end
 end
 

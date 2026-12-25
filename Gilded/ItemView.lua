@@ -628,7 +628,9 @@ local function readItems(itemKey, want)
   local rows = {}
   for i = 1, n do
     local r = C_AuctionHouse.GetItemSearchResultInfo(itemKey, i)
-    if r and r.buyoutAmount and G.ResultMatches(r, want) then
+    -- without a link, a row only counts as this name if the search was for this name
+    local sure = not want or G.Suffix(want) == 0 or (r and r.itemLink) or itemKey.itemSuffix == G.Suffix(want)
+    if r and sure and r.buyoutAmount and G.ResultMatches(r, want) then
       local q = G.AuctionUnits(want or itemKey.itemID, r.quantity)
       rows[#rows + 1] = { unit = r.buyoutAmount / q, qty = q, band = r.timeLeft, mine = r.containsOwnerItem,
         auctionID = r.auctionID }
@@ -636,6 +638,8 @@ local function readItems(itemKey, want)
   end
   return rows
 end
+
+IV.ReadCommodity, IV.ReadItems = readCommodity, readItems -- also used by the Sell tab
 
 function IV:SetLive(rows)
   self.live = { rows = rows, t = time() }

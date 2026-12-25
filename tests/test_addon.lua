@@ -880,7 +880,7 @@ G.Scanner.listings = {}
 check("portrait frame", GildedFrame._template == "PortraitFrameTemplate")
 check("top tabs", GildedFrameTab1 and GildedFrameTab1._template == "PanelTopTabButtonTemplate")
 G.UI:Show("ledger")
-check("selected tab", GildedFrameTab6._selected == true and GildedFrameTab1._selected == false)
+check("selected tab", GildedFrameTab7._selected == true and GildedFrameTab1._selected == false)
 check("AH Flips tab right after Vendor Flips", GildedFrameTab2:GetText() == "AH Flips" and GildedFrameTab1:GetText() == "Vendor Flips")
 -- scrollbar drives the list
 local bigList = {}
@@ -1080,6 +1080,144 @@ do
   local t = os.clock()
   N:Deals()
   print(("named gear: 6000 auctions valued in %.2fs"):format(os.clock() - t))
+end
+
+-- ---------------------------------------------------------------- 1.12: Sell tab
+do
+  local S = G.Seller
+  local function L(...) local o = {}; for i, v in ipairs({ ... }) do o[i] = { unit = v[1], qty = v[2] or 1, mine = v[3] } end return o end
+  local function price(listings, value, paid) local s = S.Suggest(listings, value, "its usual price", paid, 0.05); return s and s.price, s end
+  -- pricing rules
+  check("sell: 1c under the cheapest", price(L({ 1000 }, { 1100 }), 1000) == 999)
+  check("sell: matches your own listing", price(L({ 1000, 1, true }, { 1100 }), 1000) == 1000)
+  check("sell: skips a lone bargain", price(L({ 100 }, { 1000 }, { 1100 }), 1000) == 999)
+  check("sell: lots of cheap stock is the market", price(L({ 100, 50 }, { 1000, 5 }), 1000) == 99)
+  check("sell: doesn't chase a silly price", price(L({ 99990000 }), 1000) == 1000)
+  check("sell: none listed uses the usual price", price({}, 1000) == 1000)
+  check("sell: no data, no guess", price({}, nil) == nil)
+  local floor, info = price(L({ 500 }, { 510 }), 520, 950)
+  check("sell: never below what you paid", floor == 1000 and info.raised and info.ahead == 2, floor)
+  C_AuctionHouse.SupportsCopperValues = function() return false end
+  check("sell: whole silver where required", price(L({ 12345 }), 12000) == 12300 and price(L({ 500 }), 500, 950) == 1000)
+  C_AuctionHouse.SupportsCopperValues = function() return true end
+
+  -- a client that records posts
+  local posts, nextConfirm = {}, false
+  local function rec(kind) return function(loc, d, q, a, b)
+    posts[#posts + 1] = { kind = kind, slot = loc[2], dur = d, qty = q, price = b or a, bid = b and a }
+    local c = nextConfirm; nextConfirm = false; return c end end
+  C_AuctionHouse.PostItem = function(loc, d, q, bid, buyout) posts[#posts + 1] = { kind = "item", slot = loc[2], dur = d, qty = q, price = buyout, bid = bid }; local c = nextConfirm; nextConfirm = false; return c end
+  C_AuctionHouse.ConfirmPostItem = function(loc, d, q, bid, buyout) posts[#posts + 1] = { kind = "confirm", slot = loc[2], dur = d, qty = q, price = buyout } end
+  C_AuctionHouse.PostCommodity = rec("commodity")
+  C_AuctionHouse.IsSellItemValid = function(loc) return loc[2] ~= 9 end
+  C_AuctionHouse.GetItemCommodityStatus = function(loc) return loc[2] == 1 and 2 or 1 end
+  C_AuctionHouse.CalculateItemDeposit = function(_, d, q) return ({ 100, 400, 1200 })[d] * q end
+  C_AuctionHouse.CalculateCommodityDeposit = function(_, d, q) return d * q end
+  ItemLocation = { CreateFromBagAndSlot = function(_, b, s) return { b, s } end }
+
+  local owl = "|cff1eff00|Hitem:40001:0:0:0:0:0:-4:1:60|h[Cap of the Owl]|h|r"
+  local bear = "|cff1eff00|Hitem:40001:0:0:0:0:0:-3:1:60|h[Cap of the Bear]|h|r"
+  local kOwl, kBear = G.KeyFromLink(owl), G.KeyFromLink(bear)
+  MOCK.items[40001] = { name = "Cap", sell = 300, stack = 1, quality = 2 }
+  MOCK.items[40002] = { name = "Light Feather", sell = 5 }
+  MOCK.items[40003] = { name = "Quest Thing", sell = 0 }
+  MOCK.bags = { [0] = { [1] = { id = 40002, count = 20 }, [2] = { id = 40001, count = 1, link = owl }, [3] = { id = 40001, count = 1, link = bear },
+                        [4] = { id = 9999, count = 1, bound = true }, [9] = { id = 40003, count = 1 } } }
+  MOCK.money, MOCK.itemResults, MOCK.commodity = 100000, {}, {}
+  G.Scanner.listings, G.db.ledger, G.db.paid = {}, {}, {}
+  G.Scanner.ahOpen = true
+  G.UI:Show("sell")
+  local page = G.UI.pages.sell
+  check("sell page renders", not (page.errText and page.errText._shown), page.errText and page.errText:GetText())
+  local seen = {}
+  for _, r in ipairs(page.list.data) do seen[r.itemID] = r end
+  check("lists only what can be auctioned", seen[40002] and seen[kOwl] and seen[kBear] and not seen[9999] and not seen[40003] and #page.list.data == 3, #page.list.data)
+
+  -- what you paid follows the name, not the plain item
+  G.db.ledger = { { t = MOCK.now, kind = "ahbuy", item = 40001, name = "Cap of the Owl", qty = 1, amount = 5000 } }
+  check("paid: right name only from the ledger", S:Row(kBear).paid == nil)
+  S:NotePaid(kBear, 4000)
+  check("paid: remembered from buying here", S:Row(kBear).paid == 4000)
+  S:NotePaid(kBear, 9000); S:UndoPaid()
+  check("paid: undone when the purchase fails", S:Row(kBear).paid == 4000)
+  G.db.paid[kBear].t = MOCK.now - 20 * 86400
+  check("paid: old purchases stop counting", S:Row(kBear).paid == nil)
+  S:NotePaid(kBear, 4000)
+
+  -- pick gear: nothing can be posted until live listings are in
+  S:Select(kBear)
+  S:Post()
+  check("no post before the live check", #posts == 0 and S.state == "checking")
+  MOCK.itemResults[40001] = {}
+  MOCK.fire("ITEM_SEARCH_RESULTS_UPDATED", { itemID = 40001, itemSuffix = -3 })
+  check("empty search by name isn't trusted yet", S.state == "checking")
+  MOCK.itemResults[40001] = { { auctionID = 1, buyoutAmount = 100, quantity = 1, itemLink = owl }, { auctionID = 2, buyoutAmount = 8000, quantity = 1, itemLink = bear } }
+  MOCK.fire("ITEM_SEARCH_RESULTS_UPDATED", { itemID = 40001, itemSuffix = 0 })
+  check("priced against its own name", S.state == "ready" and S.price == 7999, S.price)
+  local i = S:Info()
+  check("deposit for each length", i.deposits[1] == 100 and i.deposits[3] == 1200 and i.deposit == 1200)
+  check("profit after the cut", math.abs(i.profit - (7999 * 0.95 - 4000)) < 1)
+  S:Post(); S:Post()
+  check("posts the right item once", #posts == 1 and posts[1].kind == "item" and posts[1].slot == 3 and posts[1].dur == 3 and posts[1].price == 7999 and posts[1].bid == nil, #posts)
+  MOCK.fire("AUCTION_HOUSE_AUCTION_CREATED", 77)
+  S:Post()
+  check("no double post while bags catch up", #posts == 1)
+  MOCK.bags[0][3] = nil
+  MOCK.flush(1)
+  check("done: selection cleared, message kept", S.key == nil and S.message:find("Posted"), S.message)
+
+  -- below cost needs a second click
+  S:NotePaid(kOwl, 5000)
+  S:Select(kOwl)
+  MOCK.fire("ITEM_SEARCH_RESULTS_UPDATED", { itemID = 40001, itemSuffix = 0 })
+  check("won't suggest a loss", S.price == math.ceil(5000 / 0.95), S.price)
+  S:SetPrice(2000)
+  posts = {}
+  S:Post()
+  check("loss: first click only warns", #posts == 0 and S:ButtonText() == "Post at a loss")
+  S:SetPrice(1900)
+  check("loss: changing the price asks again", S:ButtonText() == "Post")
+  S:Post(); S:Post()
+  check("loss: second click posts", #posts == 1 and posts[1].price == 1900)
+  MOCK.fire("AUCTION_HOUSE_SHOW_ERROR", 5)
+  check("refusal reported, can retry", S.state == "ready" and S.message:find("didn't accept"))
+
+  -- the game's own confirmation
+  S:SetPrice(20000); posts, nextConfirm = {}, true
+  S:Post()
+  check("game asks to confirm", S.state == "confirm" and S:ButtonText() == "Confirm" and #posts == 1)
+  S:SetPrice(21000)
+  check("changing the price drops the confirm", S.state == "ready" and S:ButtonText() == "Post")
+  nextConfirm = true; S:Post(); S:Post()
+  check("confirm posts what was asked", posts[#posts].kind == "confirm" and posts[#posts].price == 21000 and S.state == "posting")
+  S:Clear()
+
+  -- the boots: can't afford the deposit
+  S:Select(kOwl)
+  MOCK.fire("ITEM_SEARCH_RESULTS_UPDATED", { itemID = 40001, itemSuffix = 0 })
+  MOCK.money, posts = 500, {}
+  S:Post()
+  check("too poor for the 24h deposit", #posts == 0 and S:Info().problem:find("deposit"))
+  S:SetDuration(2)
+  check("8h fits", S:Info().problem == nil)
+  S:SetDuration(3); MOCK.money = 100000
+
+  -- feathers: queue ahead, whole stack as a commodity
+  G.db.paid = {}
+  S:Select(40002)
+  MOCK.commodity[40002] = { { unitPrice = 100, quantity = 1500, numOwnerItems = 0 } }
+  MOCK.fire("COMMODITY_SEARCH_RESULTS_UPDATED", 40002)
+  check("commodity priced, whole pile", S.price == 99 and S.qty == 20, S.price)
+  S:SetPrice(120)
+  check("counts what's cheaper ahead", S:Info().ahead == 1500)
+  S:SetQty(500)
+  check("amount capped at what you have", S.qty == 20)
+  posts = {}; S:Post()
+  check("commodity posted per unit", #posts == 1 and posts[1].kind == "commodity" and posts[1].qty == 20 and posts[1].price == 120)
+  MOCK.fire("AUCTION_HOUSE_CLOSED")
+  check("closing the AH resets", S.key == nil and S.state == "idle")
+  check("sell page still fine", not (page.errText and page.errText._shown), page.errText and page.errText:GetText())
+  MOCK.bags = {}
 end
 
 print(("%d passed, %d failed"):format(passed, failed))
