@@ -18,7 +18,7 @@ UISpecialFrames = {}
 DEFAULT_CHAT_FRAME = { AddMessage = function(_, m) MOCK.chat = MOCK.chat or {}; table.insert(MOCK.chat, m) end }
 ITEM_QUALITY_COLORS = { [1] = { hex = "|cffffffff" }, [2] = { hex = "|cff1eff00" } }
 SlashCmdList = {}
-Enum = { TooltipDataLineType = { SellPrice = 11 }, BagIndex = { ReagentBag = 5 }, AuctionHouseSortOrder = { Price = 0 }, TooltipDataType = { Item = 0 }, CraftingReagentType = { Basic = 1 } }
+Enum = { TooltipDataLineType = { SellPrice = 11 }, BagIndex = { ReagentBag = 5 }, AuctionHouseSortOrder = { Price = 0, Buyout = 4 }, TooltipDataType = { Item = 0 }, CraftingReagentType = { Basic = 1 } }
 function UnitName() return "Tester" end
 function GetRealmName() return "Forever" end
 function GetMoney() return MOCK.money end
@@ -83,6 +83,8 @@ C_AuctionHouse = {
   GetCommoditySearchResultInfo = function(id, i) return MOCK.commodity[id][i] end,
   GetNumItemSearchResults = function(key) return #(MOCK.itemResults[key.itemID] or {}) end,
   GetItemSearchResultInfo = function(key, i) return MOCK.itemResults[key.itemID][i] end,
+  HasFullItemSearchResults = function() return not MOCK.nextPage end,
+  RequestMoreItemSearchResults = function(key) MOCK.calls[#MOCK.calls + 1] = "more:" .. key.itemID; return false end,
   StartCommoditiesPurchase = function(id, q) MOCK.calls[#MOCK.calls + 1] = "start:" .. id .. "x" .. q end,
   ConfirmCommoditiesPurchase = function(id, q) MOCK.calls[#MOCK.calls + 1] = "confirm:" .. id .. "x" .. q end,
   CancelCommoditiesPurchase = function() MOCK.calls[#MOCK.calls + 1] = "cancel" end,
