@@ -1052,7 +1052,10 @@ UI.builders.names = function(page)
     { title = "Item", width = 226, text = function(r) return itemCell(r.key) end, sort = function(r) return select(2, G.ItemName(r.key)) or "" end },
     { title = "Buy now", width = 80, align = "RIGHT", text = function(r) return (r.miss.price and RED or "") .. G.MoneyShort(r.cheapest) .. (r.miss.price and "|r" or "") end, sort = function(r) return r.cheapest end },
     { title = "Sells at", width = 84, align = "RIGHT", text = function(r) return "~" .. G.MoneyShort(r.resale) end, sort = function(r) return r.resale end },
-    { title = "Deposit", width = 70, align = "RIGHT", text = function(r) return r.deposit and G.MoneyShort(r.deposit) or GRAY .. "?|r" end, sort = function(r) return r.deposit end },
+    { title = "Deposit", width = 70, align = "RIGHT", text = function(r)
+        if not r.deposit then return GRAY .. "?|r" end
+        -- red: after buying it you couldn't afford to list it
+        return r.cheapest + r.deposit > GetMoney() and (RED .. G.MoneyShort(r.deposit) .. "|r") or G.MoneyShort(r.deposit) end, sort = function(r) return r.deposit end },
     { title = "Profit", width = 84, align = "RIGHT", text = function(r) return GREEN .. G.MoneyShort(r.profit) .. "|r" end, sort = function(r) return r.profit end },
     { title = "Return", width = 56, align = "RIGHT", text = function(r) return (r.miss.profit and RED or GREEN) .. pct(r.ret) .. "|r" end, sort = function(r) return r.ret end },
     { title = "Sure", width = 60, align = "RIGHT", text = function(r)
@@ -1075,11 +1078,17 @@ UI.builders.names = function(page)
     if e.own then tt:AddDoubleLine("This exact item, " .. e.days .. " days", G.Money(e.own), 1, 1, 1, 1, 1, 1) end
     tt:AddDoubleLine("Estimated value", G.Money(e.price), 1, 1, 1, 1, 1, 1)
     if r.nextListing and r.resale < e.price then tt:AddDoubleLine("Next one listed", G.Money(r.nextListing), 1, 1, 1, 1, 1, 1) end
-    tt:AddDoubleLine("You'd get, after cut" .. (r.deposit and " and deposit" or ""), G.Money(r.net), 1, 1, 1, 1, 1, 1)
+    tt:AddDoubleLine("You'd get, after the AH cut", G.Money(r.net), 1, 1, 1, 1, 1, 1)
     local gold = GetMoney()
     if gold > 0 then
       local share = r.cheapest / gold
       tt:AddDoubleLine("Uses", (share > 0.25 and RED or "") .. pct(share) .. " of your gold" .. (share > 0.25 and "|r" or ""), 1, 1, 1, 1, 1, 1)
+    end
+    if r.deposit then
+      local need = r.cheapest + r.deposit
+      tt:AddDoubleLine("Deposit for 24h", G.Money(r.deposit), 1, 1, 1, 1, 1, 1)
+      tt:AddDoubleLine("Gold to buy and list it", (need > gold and RED or "") .. G.Money(need) .. (need > gold and "|r" or ""), 1, 1, 1, 1, 1, 1)
+      tt:AddLine(GRAY .. "You get the deposit back if it sells and lose it if it doesn't.|r", 1, 1, 1, true)
     end
     if not r.deposit then tt:AddLine(GRAY .. "Deposit unknown: open the auction house with a piece of unbound gear in your bags.|r", 1, 1, 1, true) end
     tt:AddLine(GRAY .. "An estimate from asking prices, not a promise. Click for the chart and listings. Shift+click to buy one.|r", 1, 1, 1, true)

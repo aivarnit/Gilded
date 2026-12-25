@@ -1017,14 +1017,26 @@ do
   r = row(wand)
   check("resell price capped by the next listing", r and r.resale == 89999, r and r.resale)
 
-  -- deposit is learned from the game and taken off the profit
+  -- the 24h deposit is learned from the game; it comes back on a sale, so profit stays
   local noDeposit = r.profit
   MOCK.bags = { [0] = { [1] = { id = 30020, count = 1 } } }
   ItemLocation = { CreateFromBagAndSlot = function(_, b, s) return { b, s } end }
-  C_AuctionHouse.CalculateItemDeposit = function() return 1200 end -- 30% of 4000
+  C_AuctionHouse.CalculateItemDeposit = function(_, d) return ({ 100, 400, 1200 })[d] end -- 2h, 8h, 24h
   N:LearnDeposit()
   r = row(wand)
-  check("deposit learned", r and r.deposit == 1200 and math.abs(noDeposit - r.profit - 1200) < 1, r and r.deposit)
+  check("deposit learned", r and r.deposit == 1200 and r.profit == noDeposit, r and r.deposit)
+
+  -- the boots from the video: affordable to buy, not to list
+  G.UI:Show("names")
+  local depositCol
+  for _, c in ipairs(G.UI.pages.names.list.columns or {}) do if c.title == "Deposit" then depositCol = c end end
+  check("deposit column found", depositCol ~= nil)
+  local savedMoney = MOCK.money
+  MOCK.money = r.cheapest + 1199
+  check("deposit red when you couldn't list it", depositCol and depositCol.text(r):find("^|cffff5555") ~= nil)
+  MOCK.money = r.cheapest + 1200
+  check("deposit normal when you can", depositCol and depositCol.text(r):find("|cffff5555") == nil)
+  MOCK.money = savedMoney
 
   -- live feed loaded, but it has no names: that's unknown, not "nothing sells"
   local savedSync, savedHouse = GildedSyncData, G.settings.house

@@ -3,7 +3,7 @@ local ADDON, G = ...
 G = G or {}
 _G.Gilded = G
 G.name = ADDON or "Gilded"
-G.version = "1.11.0"
+G.version = "1.11.1"
 
 local DEFAULTS = {
   prices = {},       -- [itemID] = { min, market, qty, t }   (from your own in-game scans)
@@ -36,7 +36,7 @@ local DEFAULTS = {
     },
     names = {              -- Named Gear filters (also on the tab)
       maxPrice = 0,        -- skip gear listed above this (copper, 0 = any)
-      minProfit = 0.60,    -- profit after cut and deposit, as a share of the price
+      minProfit = 0.60,    -- profit after the AH cut, as a share of the price
       minConf = 2,         -- 1 = any estimate, 2 = medium or better, 3 = high only
       near = false,        -- also show gear that misses just one of these
     },
