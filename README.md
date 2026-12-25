@@ -84,6 +84,14 @@ Shopping       Mats you still need (it counts what's in your bags and bank).
                price plus your tolerance (Settings). At a vendor, click "Buy vendor
                mats here". Right-click removes an item from the list.
 
+Sell           What you can auction from your bags, with a suggested price and the
+               reason for it: 1c under the cheapest, its usual price, or what a gear
+               name is worth. It ignores a few bargains, never undercuts you, and
+               won't suggest less than you paid. Click an item to check what's listed
+               right now, see the deposit for 2h, 8h and 24h and how many are ahead
+               of you, then click Post. One click posts one listing; posting at a
+               loss takes a second click.
+
 Ledger         Everything you bought and sold: AH sales (after the cut), AH
                purchases, vendor sales and vendor purchases. It shows totals for
                today, 7 days, 30 days and all time, plus profit by item. It has a
@@ -107,7 +115,7 @@ Minimap        Left-click opens Gilded, right-click opens settings, drag to move
                The tooltip shows bag value and today's profit. /gilded minimap
                hides or shows it.
 
-Commands       /gilded  scan | flips | ahflips | names | craft | shop | ledger | bags | house |
+Commands       /gilded  scan | flips | ahflips | names | craft | shop | sell | ledger | bags | house |
                minimap | price <item name or link> | diag
 
 Something wrong? /gilded diag prints the client version, the last scan result

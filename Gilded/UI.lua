@@ -311,7 +311,7 @@ UI.List = List
 
 -- ---------------------------------------------------------------- main frame
 local ICON = "Interface\\Icons\\INV_Misc_Coin_02"
-local TABS = { { "flips", "Vendor Flips" }, { "ahflips", "AH Flips" }, { "names", "Named Gear" }, { "craft", "Crafting" }, { "shop", "Shopping" },
+local TABS = { { "flips", "Vendor Flips" }, { "ahflips", "AH Flips" }, { "names", "Named Gear" }, { "craft", "Crafting" }, { "shop", "Shopping" }, { "sell", "Sell" },
                { "ledger", "Ledger" }, { "bags", "Bags" }, { "settings", "Settings" } }
 
 function UI:Build()
@@ -433,7 +433,14 @@ function UI:Build()
   -- search: a box at the top right, results on their own page
   local sbTemplate = pickTemplate({ "SearchBoxTemplate", "InputBoxTemplate" })
   local sb = CreateFrame("EditBox", "GildedSearchBox", f, sbTemplate)
-  sb:SetSize(120, 20) -- leaves room for the tabs
+  sb:SetSize(84, 20)
+  -- as wide as the tabs leave room for (their width depends on the font and language)
+  local lastTab = prev
+  local function fitSearch()
+    local a, b = lastTab:GetRight(), f:GetRight()
+    if a and b then sb:SetWidth(math.max(60, math.min(160, b - a - 30))) end
+  end
+  f:HookScript("OnShow", function() C_Timer.After(0, fitSearch) end)
   sb:SetPoint("TOPRIGHT", f, "TOPRIGHT", -14, hasPortrait and -34 or -30)
   sb:SetAutoFocus(false)
   local hint = type(sb.Instructions) == "table" and sb.Instructions or nil
@@ -787,6 +794,7 @@ end
 for _, m in ipairs({ "PRICES_UPDATED", "SCAN_STATUS", "ITEMS_LOADED", "RECIPES_UPDATED", "SHOPPING_UPDATED",
                      "LEDGER_UPDATED", "AH", "MERCHANT" }) do G:Listen(m, queueRefresh) end
 G:Listen("BUYER", function() UI:RefreshBuyBar() end)
+G:Listen("SELLER", function() if UI.current == "sell" then UI:Refresh() end end)
 
 -- ---------------------------------------------------------------- pages
 UI.builders = {}
@@ -1245,6 +1253,148 @@ UI.builders.shop = function(page)
   end
 end
 
+UI.builders.sell = function(page)
+  local S = G.Seller
+  local summary = Label(page, "")
+  summary:SetPoint("TOPLEFT", 0, 0)
+  summary:SetPoint("RIGHT", page, "RIGHT", 0, 0)
+  summary:SetWordWrap(false)
+
+  local DASH = GRAY .. "-|r"
+  local list = List(page, {
+    { title = "Item", width = 226, text = function(r) return itemCell(r.itemID) end, sort = function(r) return select(2, G.ItemName(r.itemID)) or "" end },
+    { title = "Count", width = 44, align = "RIGHT", text = function(r) return r.count end, sort = function(r) return r.count end },
+    { title = "You paid", width = 84, align = "RIGHT", text = function(r) return r.paid and G.MoneyShort(r.paid) or DASH end, sort = function(r) return r.paid end },
+    { title = "Cheapest", width = 84, align = "RIGHT", text = function(r) return r.low and G.MoneyShort(r.low) or DASH end, sort = function(r) return r.low end },
+    { title = "Sell at", width = 84, align = "RIGHT", text = function(r)
+        if r.vendorBetter then return GOLD .. "Vendor|r" end
+        return r.price and G.MoneyShort(r.price) or GRAY .. "?|r" end, sort = function(r) return r.price end },
+    { title = "Profit each", width = 84, align = "RIGHT", text = function(r) return r.profit and colorMoneyShort(r.profit) or DASH end, sort = function(r) return r.profit end },
+    { title = "Sold/day", width = 56, align = "RIGHT", text = function(r) return (G.Prices:SalesCell(r.itemID, r.count)) end, sort = function(r) return select(2, G.Prices:SalesCell(r.itemID, 0)) end },
+  }, function(r) S:Select(r.itemID) end, function(r, tt)
+    G.SetTooltipItem(tt, r.itemID)
+    tt:AddLine(" ")
+    if r.sug then tt:AddDoubleLine("Sell at " .. G.Money(r.price), r.sug.why, 1, 1, 1, 1, 1, 1) end
+    if r.value then tt:AddDoubleLine("Usually worth", G.Money(r.value), 1, 1, 1, 1, 1, 1) end
+    if r.vendorBetter then tt:AddDoubleLine("A vendor pays", G.Money(r.vendor), 1, 1, 1, 1, 1, 1) end
+    if r.paid then tt:AddDoubleLine("You last paid", G.Money(r.paid) .. " each", 1, 1, 1, 1, 1, 1) end
+  end)
+  list:SetPoint("TOPLEFT", 0, -20)
+  list:SetPoint("BOTTOMRIGHT", 0, 96)
+  list.sortCol, list.sortDesc = 5, true
+  page.list = list
+
+  -- the item being sold
+  local panel = CreateFrame("Frame", nil, page)
+  panel:SetPoint("BOTTOMLEFT", 0, 0)
+  panel:SetPoint("BOTTOMRIGHT", 0, 0)
+  panel:SetHeight(90)
+  local line = panel:CreateTexture(nil, "ARTWORK")
+  line:SetPoint("TOPLEFT", 0, 0); line:SetPoint("TOPRIGHT", 0, 0); line:SetHeight(1)
+  line:SetColorTexture(1, 0.82, 0, 0.25)
+  local title = Label(panel, "")
+  title:SetPoint("TOPLEFT", 4, -6); title:SetPoint("RIGHT", panel, "RIGHT", 0, 0); title:SetWordWrap(false)
+  local controls = CreateFrame("Frame", nil, panel)
+  controls:SetPoint("TOPLEFT", 0, -24); controls:SetPoint("RIGHT", panel, "RIGHT", 0, 0); controls:SetHeight(24)
+  local details = Label(panel, "", "small")
+  details:SetPoint("TOPLEFT", 4, -52); details:SetPoint("RIGHT", panel, "RIGHT", 0, 0); details:SetWordWrap(false)
+  local note = Label(panel, "", "small")
+  note:SetPoint("TOPLEFT", 4, -70); note:SetPoint("RIGHT", panel, "RIGHT", 0, 0); note:SetWordWrap(false)
+
+  local prev = Label(controls, "Price each:")
+  prev:SetPoint("LEFT", 4, 0)
+  local function box(width, digits, gap)
+    local b = CreateFrame("EditBox", nil, controls, "InputBoxTemplate")
+    b:SetSize(width, 20); b:SetAutoFocus(false); b:SetNumeric(true); b:SetMaxLetters(digits)
+    b:SetPoint("LEFT", prev, "RIGHT", gap or 10, 0)
+    b:SetScript("OnEnterPressed", b.ClearFocus)
+    b:SetScript("OnEscapePressed", b.ClearFocus)
+    prev = b
+    return b
+  end
+  local function after(text, gap)
+    local l = Label(controls, text)
+    l:SetPoint("LEFT", prev, "RIGHT", gap or 2, 0)
+    prev = l
+  end
+  local gold = box(48, 6); after("g")
+  local silver = box(26, 2); after("s")
+  local copper = box(26, 2); after("c")
+  after("Amount:", 14)
+  local qty = box(40, 5)
+  local function num(b) return tonumber(b:GetText()) or 0 end
+  local function priceTyped(_, user)
+    if user then S:SetPrice(num(gold) * 10000 + num(silver) * 100 + num(copper)) end
+  end
+  for _, b in ipairs({ gold, silver, copper }) do b:SetScript("OnTextChanged", priceTyped) end
+  qty:SetScript("OnTextChanged", function(_, user) if user and num(qty) > 0 then S:SetQty(num(qty)) end end)
+  local dur = Cycle(controls, 70, function() return { { 1, "2h" }, { 2, "8h" }, { 3, "24h" } } end,
+    function() return G.settings.sellDuration end, function(v) S:SetDuration(v) end)
+  dur:SetPoint("LEFT", qty, "RIGHT", 12, 0)
+  local post = Button(controls, "Post", 120, function() S:Post() end)
+  post:SetPoint("RIGHT", controls, "RIGHT", 0, 0)
+  page.post, page.details, page.note, page.title, page.boxes = post, details, note, title, { gold, silver, copper, qty }
+
+  -- never overwrite a box you're typing in
+  local function fill(b, v)
+    if b.HasFocus and b:HasFocus() then return end
+    v = tostring(v)
+    if b:GetText() ~= v then b:SetText(v) end
+  end
+
+  function page:Refresh()
+    if S.key then
+      S:Reprice()
+      if not S.row and S.state ~= "posting" and S.state ~= "posted" then S:Clear() return end
+    end
+    local rows, total = S:Rows(), 0
+    list.selected = nil
+    for _, r in ipairs(rows) do
+      if not r.vendorBetter then total = total + r.total end
+      if r.itemID == S.key then list.selected = r end
+    end
+    summary:SetText(#rows == 0 and (GRAY .. "Nothing in your bags can be auctioned.|r")
+      or ("%d items to sell, about %s after the AH cut.  %sClick one to price and post it.|r"):format(#rows, G.Money(total), GRAY))
+    list:SetData(rows)
+
+    local i = S:Info()
+    controls:SetShown(i ~= nil)
+    if not i then
+      title:SetText(""); details:SetText("")
+      note:SetText(S.message or "")
+      return
+    end
+    local sug = i.row.sug
+    title:SetText(itemCell(S.key) .. "  " .. GRAY .. (S.edited and "your price" or (sug and sug.why or "no price known")) .. (S.live and "" or " (from your last scan)") .. "|r")
+    local p = S.price or 0
+    fill(gold, math.floor(p / 10000)); fill(silver, math.floor(p / 100) % 100); fill(copper, p % 100); fill(qty, S.qty or 1)
+    dur.Refresh()
+    local parts = {}
+    if i.net then
+      parts[#parts + 1] = "You'd get " .. G.Money(i.net * S.qty) .. (i.profit and (" (" .. (i.profit >= 0 and "profit " or "loss ") .. colorMoneyShort(i.profit * S.qty) .. ")") or "")
+    end
+    if i.deposit then
+      local d = {}
+      for n = 1, 3 do
+        local v = i.deposits[n]
+        if v then d[#d + 1] = (n == i.duration and "" or GRAY) .. S.DURATIONS[n] .. " " .. (v > GetMoney() and RED or "") .. G.MoneyShort(v) .. "|r" end
+      end
+      parts[#parts + 1] = "Deposit: " .. table.concat(d, ", ")
+    end
+    if i.ahead and i.ahead > 0 then
+      parts[#parts + 1] = (i.days and i.days > 3 and RED or "") .. G.Commas(i.ahead) .. " cheaper ahead of you"
+        .. (i.days and (", about " .. (i.days < 1 and "under a day" or (G.Prices.FmtCount(i.days) .. " days")) .. " to sell") or "") .. "|r"
+    end
+    details:SetText(table.concat(parts, "    "))
+    local text = i.problem or S.message
+    if not i.problem and S.armed then text = RED .. "That's less than " .. ((i.profit and i.profit < 0) and "you paid" or "a vendor pays") .. ". Click again to post anyway.|r"
+    elseif not i.problem and not text and i.loss then text = RED .. ((i.profit and i.profit < 0) and "Below what you paid." or "A vendor pays more than this.") .. "|r" end
+    note:SetText(text or (GRAY .. "The deposit comes back if it sells.|r"))
+    post:SetText(S:ButtonText())
+    post:SetEnabled(i.problem == nil and S.state ~= "posted")
+  end
+end
+
 UI.builders.ledger = function(page)
   local state = { filter = "all", view = "tx", mine = false }
   local filter = Cycle(page, 110, function() return { { "all", "All sources" }, { "ah", "Auction house" }, { "vendor", "Vendor" } } end,
@@ -1330,7 +1480,7 @@ UI.builders.bags = function(page)
     list:SetData(rows)
   end
 end
-G:On("BAG_UPDATE_DELAYED", function() if UI.current == "bags" then queueRefresh() end end)
+G:On("BAG_UPDATE_DELAYED", function() if UI.current == "bags" or UI.current == "sell" then queueRefresh() end end)
 
 UI.builders.settings = function(page)
   local S = G.settings

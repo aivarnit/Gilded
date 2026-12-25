@@ -62,7 +62,7 @@ C_Container = {
   GetContainerNumSlots = function(bag) return MOCK.bags[bag] and 16 or 0 end,
   GetContainerItemInfo = function(bag, slot)
     local s = MOCK.bags[bag] and MOCK.bags[bag][slot]
-    if s then return { itemID = s.id, stackCount = s.count, isBound = s.bound } end
+    if s then return { itemID = s.id, stackCount = s.count, isBound = s.bound, hyperlink = s.link } end
   end,
 }
 

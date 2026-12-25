@@ -118,6 +118,7 @@ function B:Action()
       local ok = pcall(C_AuctionHouse.PlaceBid, self.pick.auctionID, self.pick.cost)
       if ok then
         self.state = "done"
+        G.Seller:NotePaid(self.itemID, self.pick.cost / self.pick.qty)
         setStatus("Bought " .. G.ItemName(self.itemID) .. " x" .. self.pick.qty .. ". Click to look for more.", "Next")
       else
         self.state = "idle"
@@ -126,6 +127,7 @@ function B:Action()
     end
   elseif self.state == "confirm" and self.pick then
     C_AuctionHouse.ConfirmCommoditiesPurchase(self.itemID, self.pick.qty)
+    G.Seller:NotePaid(self.itemID, self.pick.cost / self.pick.qty)
     self.state = "done"
     setStatus("Bought " .. G.ItemName(self.itemID) .. " x" .. self.pick.qty .. ".")
   elseif self.state == "done" then
@@ -149,6 +151,7 @@ end)
 
 G:On("COMMODITY_PURCHASE_FAILED", function()
   if B.state == "confirm" or B.state == "done" or B.state == "pricing" then
+    if B.state == "done" then G.Seller:UndoPaid() end
     B.state = "idle"
     setStatus("Purchase failed (listing gone or not enough gold).")
   end
