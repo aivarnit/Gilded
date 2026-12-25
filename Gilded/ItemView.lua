@@ -213,7 +213,7 @@ function IV:BuildPage(page)
   ls:SetPoint("LEFT", lt, "RIGHT", 8, 0)
   self.listSource = ls
   self.dealsButton = UI.Button(page, "Buy deals", 100, function()
-    if IV.ctx and IV.ctx.dealMax then G.Buyer:Start(IV.itemID, { maxUnit = math.floor(IV.ctx.dealMax) + 1, reason = "ahflip" }) end
+    if IV.ctx and IV.ctx.dealMax then G.Buyer:Start(IV.itemID, { maxUnit = math.floor(IV.ctx.dealMax) + 1, reason = "ahflip", deal = IV.ctx.deal }) end
   end)
   self.dealsButton:SetPoint("TOPRIGHT", chart, "BOTTOMRIGHT", 0, -6)
 
@@ -249,7 +249,8 @@ function IV:BuildPage(page)
 end
 
 -- ---------------------------------------------------------------- open
--- ctx = { dealMax = copper, resale = copper, source = "ahflip"|"names"|"ah"|"list", noSearch = bool }
+-- ctx = { dealMax = copper, resale = copper, source = "ahflip"|"names"|"ah"|"list", noSearch = bool,
+--         deal = a Named Gear row's deal, rechecked before buying }
 function IV:Open(itemID, ctx)
   if not itemID then return end
   self.itemID = itemID
@@ -703,7 +704,8 @@ function IV:BuyRow(r)
     end
     G.Buyer:Start(self.itemID, { maxUnit = math.floor(r.unit) + 1, qty = qty, reason = "itemview" })
   else
-    G.Buyer:Start(self.itemID, { auctionID = r.auctionID, maxUnit = math.floor(r.unit) + 1, reason = "itemview" })
+    G.Buyer:Start(self.itemID, { auctionID = r.auctionID, maxUnit = math.floor(r.unit) + 1, reason = "itemview",
+      deal = self.ctx and self.ctx.deal })
   end
 end
 

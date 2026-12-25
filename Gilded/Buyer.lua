@@ -5,12 +5,18 @@ G = G or _G.Gilded
 local B = {}
 G.Buyer = B
 
--- state: idle | searching | ready | buying | pricing | confirm | done
+-- state: idle | searching | checking | ready | buying | pricing | confirm | done
 B.state = "idle"
 B.sent = {} -- gear purchases sent to the auction house, by auction id, until it says they went through
 
-local function sorts()
-  local order = Enum and Enum.AuctionHouseSortOrder and Enum.AuctionHouseSortOrder.Price or 0
+local FRESH = 20    -- a resale check older than this many seconds is done again before buying
+local MAX_PAGES = 5 -- extra pages of listings to read for that check
+
+-- byBuyout: the order Blizzard's own list of one item's auctions uses
+local function sorts(byBuyout)
+  local orders = Enum and Enum.AuctionHouseSortOrder
+  local order = orders and orders.Price or 0
+  if byBuyout then order = orders and orders.Buyout or 4 end
   return { { sortOrder = order, reverseSort = false } }
 end
 
@@ -19,21 +25,23 @@ local function setStatus(text, actionLabel)
   G:Fire("BUYER")
 end
 
--- opts = { maxUnit = copper (buy only strictly below this), qty = max units or nil for all, reason = "flip"|"shop" }
+-- opts = { maxUnit = copper (buy only strictly below this), qty = max units or nil for all, reason = "flip"|"shop",
+--   deal = a Named Gear row's deal: check that the resale still pays before offering to buy }
 function B:Start(itemID, opts)
   if not G.Scanner.ahOpen then setStatus("Open the auction house to buy.") return end
   self.itemID, self.opts = itemID, opts or {}
   self.state = "searching"
-  self.commodity, self.pick, self.itemKey = nil, nil, nil
+  self.commodity, self.pick, self.itemKey, self.check = nil, nil, nil, nil
   setStatus("Searching " .. G.ItemName(itemID) .. "...")
   local key = G.SearchKey(itemID)
   self.itemKey = key
-  C_AuctionHouse.SendSearchQuery(key, sorts(), true)
+  local order = sorts(self.opts.deal ~= nil)
+  C_AuctionHouse.SendSearchQuery(key, order, true)
   if G.Suffix(itemID) ~= 0 then
     -- if the AH doesn't take the variant's suffix, search the base item and pick the variant out
     C_Timer.After(3, function()
       if B.state == "searching" and B.itemID == itemID then
-        pcall(C_AuctionHouse.SendSearchQuery, G.SearchKey(itemID, true), sorts(), true)
+        pcall(C_AuctionHouse.SendSearchQuery, G.SearchKey(itemID, true), order, true)
       end
     end)
   end
@@ -83,6 +91,52 @@ G:On("COMMODITY_SEARCH_RESULTS_UPDATED", function(itemID)
   setStatus(("%s x%d for %s (avg %s)"):format(G.ItemName(itemID), qty, G.Money(cost), G.Money(cost / qty)), "Buy")
 end)
 
+-- Named gear: before offering to buy, look at every copy listed now and work out whether the
+-- resale still pays. This only ever changes the text and the button; buying stays your click.
+local function offer(complete)
+  local pick, c = B.pick, B.check
+  B.state, c.time = "ready", time()
+  local text = ("%s x%d for %s"):format(G.ItemName(B.itemID), pick.qty, G.Money(pick.cost))
+  local unsure = not complete or c.result.unsure > 0
+  if c.result.pays then
+    setStatus(text .. (unsure and " |cffffd100(couldn't check every listing)|r" or ""), "Buy")
+    return
+  end
+  local r = c.result
+  local warning = "|cffff5555No longer pays:|r " .. (r.rival and ("another is listed at " .. G.MoneyShort(r.rival)) or ("sells at ~" .. G.MoneyShort(r.resale)))
+    .. (". You'd pay %s and get %s after the AH cut."):format(G.MoneyShort(pick.cost), G.MoneyShort(r.net))
+  -- the button comes a moment later, so a click meant for "Buy" can't land on it
+  c.warned = true
+  setStatus(warning)
+  C_Timer.After(1, function()
+    if B.check == c and B.state == "ready" then setStatus(warning, "Buy anyway") end
+  end)
+end
+
+local function recheck(itemKey)
+  local c, pick, rows = B.check, B.pick, {}
+  for i = 1, C_AuctionHouse.GetNumItemSearchResults(itemKey) or 0 do
+    rows[#rows + 1] = C_AuctionHouse.GetItemSearchResultInfo(itemKey, i)
+  end
+  c.result = G.Names.Recheck(B.itemID, B.opts.deal, rows, pick.cost, pick.auctionID, itemKey.itemSuffix == G.Suffix(B.itemID))
+  local AH = C_AuctionHouse
+  if not c.result.pays or not AH.HasFullItemSearchResults or AH.HasFullItemSearchResults(itemKey) then return offer(true) end
+  -- long lists come in pages; a cheaper copy could be on the next one
+  if c.pages >= MAX_PAGES or not AH.RequestMoreItemSearchResults then return offer(false) end
+  c.pages = c.pages + 1
+  B.state = "checking"
+  setStatus("Checking what else is listed...")
+  local page = c.pages
+  C_Timer.After(4, function()
+    if B.check == c and B.state == "checking" and c.pages == page then offer(false) end
+  end)
+  AH.RequestMoreItemSearchResults(itemKey)
+end
+G:On("ITEM_SEARCH_RESULTS_ADDED", function(itemKey)
+  if B.state == "checking" and itemKey and itemKey.itemID == G.BaseID(B.itemID)
+    and (itemKey.itemSuffix or 0) == (B.check.itemKey.itemSuffix or 0) then recheck(itemKey) end
+end)
+
 -- regular items (gear etc.): one auction at a time, cheapest first
 G:On("ITEM_SEARCH_RESULTS_UPDATED", function(itemKey)
   if B.state ~= "searching" or not itemKey or itemKey.itemID ~= G.BaseID(B.itemID) then return end
@@ -99,6 +153,10 @@ G:On("ITEM_SEARCH_RESULTS_UPDATED", function(itemKey)
       local unit = r.buyoutAmount / units
       if cap and unit >= cap then break end
       B.pick = { auctionID = r.auctionID, cost = r.buyoutAmount, qty = units }
+      if B.opts.deal then
+        B.check = { pages = 0, itemKey = itemKey }
+        return recheck(itemKey)
+      end
       B.state = "ready"
       setStatus(("%s x%d for %s"):format(G.ItemName(B.itemID), B.pick.qty, G.Money(B.pick.cost)), "Buy")
       return
@@ -111,6 +169,9 @@ end)
 -- Called from a button click (hardware event).
 function B:Action()
   if self.state == "ready" and self.pick then
+    local c = self.check
+    if c and c.warned and not self.actionLabel then return end -- the warning only just appeared
+    if c and time() - c.time > FRESH then return self:Start(self.itemID, self.opts) end -- look again, then ask again
     if self.commodity then
       self.state = "pricing"
       C_AuctionHouse.StartCommoditiesPurchase(self.itemID, self.pick.qty)
