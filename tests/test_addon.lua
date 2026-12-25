@@ -375,8 +375,107 @@ do
   check("scan splits variants", L[kb] and #L[kb] == 2 and L[kf] and #L[kf] == 1 and L[15526] == nil)
   check("variant prices separate", G.Prices:Get(kb).min == 22900 and G.Prices:Get(kf).min == 5767)
   check("variant vendor price = base", G.Vendor:Sell(kb) == G.Vendor:Sell(15526))
-  check("search key carries the suffix", G.SearchKey(kb).itemSuffix == -21 and G.SearchKey(kb, true).itemSuffix == 0)
-  check("result matching by link", G.ResultMatches({ itemLink = bear }, kb) and not G.ResultMatches({ itemLink = fire }, kb))
+  G.SendSearch(kb, {})
+  check("named items are searched across all names", MOCK.calls[#MOCK.calls] == "sellsearch:15526")
+  G.SendSearch(2589, {})
+  check("plain items keep the normal search", MOCK.calls[#MOCK.calls] == "search:2589")
+  check("result matching by link", G.ResultMatches({ itemLink = bear }, kb) and not G.ResultMatches({ itemLink = fire }, kb) and not G.ResultMatches({}, kb))
+end
+-- WoW: Forever: the name is a bonus ID and the suffix field is empty. The first link is from the
+-- real game (build 1.60.1); the others are made from it.
+do
+  local real = "|cnIQ2:|Hitem:10159::::::::60:1486::1:1:12754:1:28:5248:::::|h[Mercurial Cloak of the Defender]|h|r"
+  local function link(id, name, bonuses)
+    return ("|cnIQ2:|Hitem:%d::::::::60:1486::1:%s:1:28:5248:::::|h[%s]|h|r"):format(id, bonuses, name)
+  end
+  MOCK.items[10159] = { name = "Mercurial Cloak", sell = 5000, stack = 1, quality = 2 }
+  MOCK.items[10160] = { name = "Sword of Omens", sell = 5000, stack = 1, quality = 2 }
+  G.ItemInfo(10159)
+  -- before anything is learned
+  check("bonus that isn't a name: plain item", G.KeyFromLink(link(10160, "Sword of Omens", "1:777")) == 10160)
+  check("no bonus: plain item", G.KeyFromLink("|Hitem:10159::::::::60:1486::1::1:28:5248:::::|h[Mercurial Cloak]|h") == 10159)
+  local k = G.KeyFromLink(real)
+  check("real Forever link: name read from the bonus ID", G.BaseID(k) == 10159 and G.Suffix(k) == 12754, k)
+  G.Names.Learn(k, real)
+  check("real Forever link: of the Defender", G.Names.NameOf(k) == "of the Defender", G.Names.NameOf(k))
+  check("learned name found among other bonuses", G.Suffix(G.KeyFromLink(link(10160, "Sword of Omens of the Defender", "2:777:12754"))) == 12754)
+  check("learned name found without link text", G.KeyFromLink("item:10159::::::::60:1486::1:1:12754") == k)
+
+  -- a name seen before the plain item has loaded isn't saved for good
+  local early = link(10161, "Hat of Omens", "1:778")
+  G.Names.Learn(G.KeyFromLink(early), early)
+  check("unchecked names aren't kept", G.db.suffixNames[778] == nil)
+
+  local knight = link(10159, "Mercurial Cloak of the Knight", "1:12755")
+  local kn = G.KeyFromLink(knight)
+  MOCK.replicate = { { name = "Mercurial Cloak", count = 1, buyout = 100, id = 10159, link = knight },
+                     { name = "Mercurial Cloak", count = 1, buyout = 9000, id = 10159, link = real } }
+  G.db.lastScan = 0
+  G.Scanner:Start(true)
+  MOCK.flush()
+  check("scan prices Forever names apart", G.Prices:Get(k).min == 9000 and G.Prices:Get(kn).min == 100)
+
+  -- buying: other names fill the first page, the wanted one is on the second
+  local AH, pages, full = C_AuctionHouse, 0, false
+  local savedFull, savedMore = AH.HasFullItemSearchResults, AH.RequestMoreItemSearchResults
+  AH.HasFullItemSearchResults = function() return full end
+  AH.RequestMoreItemSearchResults = function() pages = pages + 1; full = true; return true end
+  local function row(id, buyout, l, suffix)
+    return { auctionID = id, buyoutAmount = buyout, quantity = 1, itemLink = l, itemKey = { itemID = 10159, itemSuffix = suffix } }
+  end
+  local wasOpen = G.Scanner.ahOpen
+  G.Scanner.ahOpen = true
+  G.Buyer:Start(k, { maxUnit = 9500 })
+  MOCK.itemResults[10159] = { row(1, 100, knight, 501) }
+  MOCK.fire("ITEM_SEARCH_RESULTS_UPDATED", { itemID = 10159, itemSuffix = 501 })
+  check("buyer ignores the AH's search for another name", G.Buyer.state == "searching" and pages == 0)
+  MOCK.fire("ITEM_SEARCH_RESULTS_UPDATED", { itemID = 10159, itemSuffix = 0 })
+  check("buyer asks for the next page", G.Buyer.state == "searching" and pages == 1)
+  MOCK.itemResults[10159][2] = row(2, 9000, real, 502)
+  MOCK.fire("ITEM_SEARCH_RESULTS_ADDED", { itemID = 10159, itemSuffix = 0 })
+  check("buyer finds it there", G.Buyer.state == "ready" and G.Buyer.pick.auctionID == 2)
+  G.Buyer:Cancel()
+  full = false
+  G.Buyer:Start(kn, { maxUnit = 50 })
+  MOCK.fire("ITEM_SEARCH_RESULTS_UPDATED", { itemID = 10159, itemSuffix = 0 })
+  check("no more pages once past the cap", G.Buyer.state == "idle" and pages == 1)
+
+  -- picked in Blizzard's window: the AH's own number for the name isn't the bonus ID
+  local plain, unknown = G.KeyFromItemKey({ itemID = 10159, itemSuffix = 502 })
+  check("unknown AH number: plain item for now", plain == 10159 and unknown == true)
+  G.ItemView:Open(plain, { source = "ah", noSearch = true })
+  G.ItemView.unnamed = 502
+  MOCK.itemResults[10159] = { row(2, 9000, real, 502) }
+  MOCK.fire("ITEM_SEARCH_RESULTS_UPDATED", { itemID = 10159, itemSuffix = 502 })
+  check("item window switches to the name", G.ItemView.itemID == k and #G.ItemView.live.rows == 1, G.ItemView.itemID)
+  check("AH number remembered", G.KeyFromItemKey({ itemID = 10159, itemSuffix = 502 }) == k)
+  G.Scanner.ahOpen = wasOpen
+  G.ItemView.itemID = nil
+
+  -- the resale check reads Forever names too, and stops paging once prices pass the resale
+  local B, base = G.Buyer, { itemID = 10159, itemSuffix = 0 }
+  G.Scanner.ahOpen = true
+  local function buy(...)
+    B:Cancel(); full, pages = false, 0
+    MOCK.itemResults[10159] = { ... }
+    B:Start(k, { maxUnit = 9500, qty = 1, deal = { resale = 20000, known = { 9000 } } })
+    MOCK.fire("ITEM_SEARCH_RESULTS_UPDATED", base)
+  end
+  buy(row(1, 100, knight, 501), row(2, 9000, real, 502), row(3, 25000, knight, 501))
+  check("Forever: another name isn't competition", B.state == "ready" and B.actionLabel == "Buy" and pages == 0, B.text)
+  buy(row(1, 100, knight, 501), row(2, 9000, real, 502))
+  check("Forever: reads on below the resale price", B.state == "checking" and pages == 1, B.state)
+  MOCK.itemResults[10159][3] = row(4, 9100, real, 502)
+  MOCK.fire("ITEM_SEARCH_RESULTS_ADDED", base)
+  check("Forever: new copy of the same name warns", B.state == "ready" and B.text:find("No longer pays") and B.check.result.rival == 9100, B.text)
+  buy(row(2, 9000, real, 502), row(5, 9100, nil, 502), row(3, 25000, knight, 501))
+  check("Forever: a row without a link is only unsure", B.actionLabel == "Buy" and B.text:find("couldn't check every listing"), B.text)
+  B:Cancel()
+  G.Scanner.ahOpen = wasOpen
+  AH.HasFullItemSearchResults, AH.RequestMoreItemSearchResults, MOCK.itemResults = savedFull, savedMore, {}
+  -- leave nothing behind for the tests that count listings
+  for _, t in ipairs({ G.db.prices, G.db.history, G.db.cheap }) do t[k], t[kn] = nil, nil end
+  G.db.suffixNames = nil
 end
 -- no data at all -> gives up with a note
 MOCK.replicate = {}

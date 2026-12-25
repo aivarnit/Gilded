@@ -217,7 +217,9 @@ local GetItemInfoInstantCompat = (C_Item and C_Item.GetItemInfoInstant) or GetIt
 -- ---------------------------------------------------------------- item variants
 -- Random-enchantment items ("Iridium Chain of the Bear" vs "...of Fire Protection") share one
 -- item ID but sell for very different prices. Gilded keys their prices by a variant key: the
--- item ID plus the link's suffix, packed into one number (plain item IDs stay as they are).
+-- item ID plus the name's code, packed into one number (plain item IDs stay as they are).
+-- WoW: Forever leaves the link's suffix field empty and keeps the name as a bonus ID, so
+-- "suffix" in this addon means whichever of the two the link carries.
 -- The Gilded app passes these keys straight through from the feed.
 local VKEY, VOFF = 1048576, 40000
 function G.VariantKey(itemID, suffix)
@@ -234,7 +236,19 @@ function G.Suffix(key)
   if not key or key < VKEY then return 0 end
   return math.floor(key / VKEY) - VOFF
 end
--- item:ID:enchant:gem1:gem2:gem3:gem4:suffix:...
+-- The bonus ID that is the item's name, if one is. Other bonuses exist too, so a new one only
+-- counts when the link's own text shows a name after the plain item's.
+local function nameBonus(id, f, link)
+  local n = tonumber(f[13]) or 0
+  if n == 0 then return end
+  local known = G.db and G.db.suffixNames
+  for i = 14, 13 + n do
+    local b = tonumber(f[i])
+    if b and known and known[b] then return b end
+  end
+  if n == 1 and G.Names.Extract(link:match("|h%[(.-)%]|h"), (G.ItemInfo(id))) then return tonumber(f[14]) end
+end
+-- item:ID:enchant:gem1:gem2:gem3:gem4:suffix:unique:level:spec:mask:context:numBonus:bonus...
 function G.KeyFromLink(link)
   if not link then return end
   local id, rest = link:match("item:(%d+)([%-:%d]*)")
@@ -242,8 +256,10 @@ function G.KeyFromLink(link)
   if not id then return end
   local f, i = {}, 0
   for v in (rest .. ":"):gmatch("([^:]*):") do i = i + 1; f[i] = v end
-  -- rest starts with ":", so f[1] is empty: f[2] enchant, f[3..6] gems, f[7] suffix
-  local key = G.VariantKey(id, tonumber(f[7]))
+  -- rest starts with ":", so f[1] is empty: f[2] enchant, f[3..6] gems, f[7] suffix, f[13] number of bonus IDs
+  local suffix = tonumber(f[7]) or 0
+  if suffix == 0 then suffix = nameBonus(id, f, link) end
+  local key = G.VariantKey(id, suffix)
   if key ~= id and G.db then
     G.db.variantLinks = G.db.variantLinks or {}
     if not G.db.variantLinks[key] then G.db.variantLinks[key] = link:match("|H(item:[^|]+)|h") or link:match("(item:[%-:%d]+)") end
@@ -251,19 +267,43 @@ function G.KeyFromLink(link)
   return key
 end
 
--- AH search key for a (variant) key, and whether a search result row is that variant.
-function G.SearchKey(key, plain)
-  local suffix = G.Suffix(key)
-  if suffix ~= 0 and not plain then return C_AuctionHouse.MakeItemKey(G.BaseID(key), nil, suffix) end
-  return C_AuctionHouse.MakeItemKey(G.BaseID(key))
+-- Search the AH for a (variant) key. The AH numbers names differently from item links, so a
+-- named item is searched by item ID across all its names, the way Blizzard's own sell screen
+-- does, and its rows are picked out by their links.
+function G.SearchKey(key) return C_AuctionHouse.MakeItemKey(G.BaseID(key)) end
+function G.SendSearch(key, sorts)
+  local AH = C_AuctionHouse
+  local send = G.Suffix(key) ~= 0 and AH.SendSellSearchQuery or AH.SendSearchQuery
+  return pcall(send, G.SearchKey(key), sorts, true)
 end
+-- Results come in pages. Asks for the next one; false when there are no more.
+function G.MoreResults(itemKey)
+  local AH = C_AuctionHouse
+  if not (AH.HasFullItemSearchResults and AH.RequestMoreItemSearchResults) then return false end
+  local ok, full = pcall(AH.HasFullItemSearchResults, itemKey)
+  return ok and not full and (pcall(AH.RequestMoreItemSearchResults, itemKey))
+end
+-- Whether a result row is that variant. A named item must be proven by the row's link, or a
+-- cheap wrong one could be bought.
 function G.ResultMatches(row, key)
-  if G.Suffix(key) == 0 or not row or not row.itemLink then return true end
-  return G.KeyFromLink(row.itemLink) == key
+  if G.Suffix(key) == 0 then return true end
+  return row ~= nil and row.itemLink ~= nil and G.KeyFromLink(row.itemLink) == key
 end
+
+-- The AH's own number for a name -> our key, learned from result rows that show both.
+local ahKeys = {}
+function G.LearnItemKey(row)
+  local k = row and row.itemKey
+  if k and row.itemLink and (k.itemSuffix or 0) ~= 0 then
+    ahKeys[k.itemID .. ":" .. k.itemSuffix] = G.KeyFromLink(row.itemLink)
+  end
+end
+-- Our key for an AH item key; the plain item plus true while its name isn't known yet.
 function G.KeyFromItemKey(itemKey)
   if not itemKey or not itemKey.itemID then return end
-  return G.VariantKey(itemKey.itemID, itemKey.itemSuffix)
+  if (itemKey.itemSuffix or 0) == 0 then return itemKey.itemID end
+  local key = ahKeys[itemKey.itemID .. ":" .. itemKey.itemSuffix]
+  return key or itemKey.itemID, not key
 end
 
 -- How many fit in one stack (nil until the item's data has loaded).

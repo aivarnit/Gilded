@@ -257,6 +257,7 @@ function IV:Open(itemID, ctx)
   self.ctx = ctx or {}
   self.live = nil
   self.loadingLive = false
+  self.unnamed = nil
   G.UI:ShowItem()
   if G.Scanner.ahOpen and not self.ctx.noSearch then self:RequestLive() end
   if G.Scanner.ahOpen then self:ReadLiveNow() end
@@ -598,13 +599,7 @@ end
 function IV:RequestLive()
   if not (C_AuctionHouse and C_AuctionHouse.SendSearchQuery) then return end
   local id = self.itemID
-  pcall(C_AuctionHouse.SendSearchQuery, G.SearchKey(id), sorts(), true)
-  if G.Suffix(id) ~= 0 then
-    -- if the AH doesn't take the variant's suffix, search the base item and pick the variant out
-    C_Timer.After(2, function()
-      if IV.itemID == id and IV.loadingLive then pcall(C_AuctionHouse.SendSearchQuery, G.SearchKey(id, true), sorts(), true) end
-    end)
-  end
+  G.SendSearch(id, sorts())
   self.loadingLive = true
   self:RefreshListings()
 end
@@ -629,9 +624,8 @@ local function readItems(itemKey, want)
   local rows = {}
   for i = 1, n do
     local r = C_AuctionHouse.GetItemSearchResultInfo(itemKey, i)
-    -- without a link, a row only counts as this name if the search was for this name
-    local sure = not want or G.Suffix(want) == 0 or (r and r.itemLink) or itemKey.itemSuffix == G.Suffix(want)
-    if r and sure and r.buyoutAmount and G.ResultMatches(r, want) then
+    G.LearnItemKey(r)
+    if r and r.buyoutAmount and G.ResultMatches(r, want) then
       local q = G.AuctionUnits(want or itemKey.itemID, r.quantity)
       rows[#rows + 1] = { unit = r.buyoutAmount / q, qty = q, band = r.timeLeft, mine = r.containsOwnerItem,
         auctionID = r.auctionID }
@@ -668,12 +662,24 @@ G:On("COMMODITY_SEARCH_RESULTS_UPDATED", function(itemID)
     if ok and rows then IV:SetLive(rows) end
   end
 end)
-G:On("ITEM_SEARCH_RESULTS_UPDATED", function(itemKey)
+local function onItemResults(itemKey)
   if IV:IsShown() and itemKey and itemKey.itemID == G.BaseID(IV.itemID) then
     local ok, rows = pcall(readItems, itemKey, IV.itemID)
-    if ok and rows and (#rows > 0 or G.Suffix(IV.itemID) == 0) then IV:SetLive(rows) end
+    -- picked in the AH before we knew which name it was: the rows have now told us
+    if ok and IV.unnamed and IV.unnamed == itemKey.itemSuffix then
+      local key, unknown = G.KeyFromItemKey(itemKey)
+      if not unknown and key ~= IV.itemID then
+        IV:Open(key, IV.ctx)
+        ok, rows = pcall(readItems, itemKey, key)
+      end
+    end
+    if not ok or not rows then return end
+    if #rows > 0 or G.Suffix(IV.itemID) == 0 then IV:SetLive(rows)
+    elseif (itemKey.itemSuffix or 0) == 0 then G.MoreResults(itemKey) end
   end
-end)
+end
+G:On("ITEM_SEARCH_RESULTS_UPDATED", onItemResults)
+G:On("ITEM_SEARCH_RESULTS_ADDED", onItemResults)
 
 function IV:RefreshListings()
   local rows, src
@@ -736,7 +742,9 @@ local function hookAH()
   if ah.SelectBrowseResult then
     hooksecurefunc(ah, "SelectBrowseResult", function(_, browseResult)
       local key = browseResult and browseResult.itemKey
-      fromBlizzard(G.KeyFromItemKey(key))
+      local id, unknown = G.KeyFromItemKey(key)
+      fromBlizzard(id)
+      IV.unnamed = unknown and key.itemSuffix or nil
     end)
   end
   if ah.SetPostItem then

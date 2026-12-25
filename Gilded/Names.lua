@@ -20,7 +20,7 @@ N.CONF_LABEL = { "Low", "Medium", "High" }
 -- ---------------------------------------------------------------- names
 -- "Iridium Chain of the Bear" -> "of the Bear". baseName is the plain item's name if known.
 function N.Extract(full, baseName)
-  if not full then return end
+  if not full or full == baseName then return end -- "Sword of Omen" itself has no name added
   if baseName and #full > #baseName and full:sub(1, #baseName) == baseName then
     local rest = full:sub(#baseName + 1):gsub("^[%s,]+", "")
     if rest ~= "" then return rest end
@@ -28,7 +28,8 @@ function N.Extract(full, baseName)
   return full:match("^.*%S (of .+)$") -- English fallback while the plain item isn't loaded
 end
 
--- Suffix ids mean the same name on every item, so one small table covers all gear.
+-- Suffix ids mean the same name on every item, so one small table covers all gear. Only names
+-- checked against the plain item's are kept, since a wrong one would stick.
 function N.Learn(key, link)
   local id = G.Suffix(key)
   if id == 0 or not G.db then return end
@@ -36,7 +37,7 @@ function N.Learn(key, link)
   if G.db.suffixNames[id] then return end
   local text = link and link:match("|h%[(.-)%]|h")
   local base = G.ItemInfo(G.BaseID(key))
-  G.db.suffixNames[id] = N.Extract(text, base)
+  if base then G.db.suffixNames[id] = N.Extract(text, base) else G.RequestItem(G.BaseID(key)) end
 end
 
 function N.NameOf(key)
@@ -44,8 +45,9 @@ function N.NameOf(key)
   if id == 0 then return end
   local known = G.db.suffixNames and G.db.suffixNames[id]
   if known then return known end
-  local name = N.Extract(G.CachedName(key) or G.ItemInfo(key), (G.ItemInfo(G.BaseID(key))))
-  if name then
+  local base = G.ItemInfo(G.BaseID(key))
+  local name = N.Extract(G.CachedName(key) or G.ItemInfo(key), base)
+  if name and base then
     G.db.suffixNames = G.db.suffixNames or {}
     G.db.suffixNames[id] = name
   end
@@ -336,7 +338,7 @@ end
 -- deal = { resale =, known = { prices in the scan } }; rows = live search results.
 -- Returns { pays, resale, net, rival = cheapest new copy or nil, unsure = cheap rows whose
 -- name the game didn't give }.
-function N.Recheck(key, deal, rows, cost, auctionID, bySuffix)
+function N.Recheck(key, deal, rows, cost, auctionID)
   local cut, base, name = G.settings.ahCut or 0.05, G.BaseID(key), N.NameOf(key)
   local known = {}
   for _, p in ipairs(deal.known or {}) do known[p] = (known[p] or 0) + 1 end
@@ -351,12 +353,11 @@ function N.Recheck(key, deal, rows, cost, auctionID, bySuffix)
     local price = r.buyoutAmount
     if price and price > 0 and r.auctionID ~= auctionID and not r.containsOwnerItem then
       local rowKey = r.itemLink and G.KeyFromLink(r.itemLink)
-      local same
+      local same = false
       if rowKey then -- the client can use two ids for one name, so compare names too
         same = rowKey == key or (name ~= nil and G.BaseID(rowKey) == base and N.NameOf(rowKey) == name)
-      else
-        same = bySuffix
-        if not same and netAfter(price) <= cost then unsure = unsure + 1 end
+      elseif netAfter(price) <= cost then
+        unsure = unsure + 1
       end
       if same and isNew(price) and (not rival or price < rival) then rival = price end
     end

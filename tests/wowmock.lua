@@ -79,6 +79,10 @@ C_AuctionHouse = {
   end,
   MakeItemKey = function(id, lvl, suffix) return { itemID = id, itemLevel = lvl or 0, itemSuffix = suffix or 0, battlePetSpeciesID = 0 } end,
   SendSearchQuery = function(key) MOCK.calls[#MOCK.calls + 1] = "search:" .. key.itemID end,
+  SendSellSearchQuery = function(key)
+    assert(key.itemLevel == 0 and key.itemSuffix == 0, "item level and suffix must be cleared")
+    MOCK.calls[#MOCK.calls + 1] = "sellsearch:" .. key.itemID
+  end,
   GetNumCommoditySearchResults = function(id) return #(MOCK.commodity[id] or {}) end,
   GetCommoditySearchResultInfo = function(id, i) return MOCK.commodity[id][i] end,
   GetNumItemSearchResults = function(key) return #(MOCK.itemResults[key.itemID] or {}) end,

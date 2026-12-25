@@ -197,12 +197,7 @@ function S:Select(key)
     self.state = "checking"
     local ticket = self.ticket
     local function late() return S.ticket ~= ticket or S.state ~= "checking" end
-    pcall(C_AuctionHouse.SendSearchQuery, G.SearchKey(key), sorts(), true)
-    if G.Suffix(key) ~= 0 then
-      C_Timer.After(2, function()
-        if not late() then pcall(C_AuctionHouse.SendSearchQuery, G.SearchKey(key, true), sorts(), true) end
-      end)
-    end
+    G.SendSearch(key, sorts())
     C_Timer.After(6, function()
       if late() then return end
       S.state, S.message = "ready", "Couldn't check live listings; this price is from your last scan."
@@ -244,14 +239,16 @@ end
 G:On("COMMODITY_SEARCH_RESULTS_UPDATED", function(itemID)
   if S.state == "checking" and itemID == S.key then S:SetLive(G.ItemView.ReadCommodity(itemID) or {}) end
 end)
-G:On("ITEM_SEARCH_RESULTS_UPDATED", function(itemKey)
+local function onItemResults(itemKey)
   if S.state ~= "checking" or not itemKey or itemKey.itemID ~= G.BaseID(S.key) then return end
   local rows = G.ItemView.ReadItems(itemKey, S.key) or {}
-  -- an empty answer to a by-name search may only mean this client can't search by name;
-  -- wait for the search of all names before believing nothing is listed
-  if #rows == 0 and G.Suffix(S.key) ~= 0 and (itemKey.itemSuffix or 0) ~= 0 then return end
+  -- none of this name: that may be the AH window's search for another name, or only the first
+  -- page; wait for the rest before believing nothing is listed
+  if #rows == 0 and G.Suffix(S.key) ~= 0 and ((itemKey.itemSuffix or 0) ~= 0 or G.MoreResults(itemKey)) then return end
   S:SetLive(rows)
-end)
+end
+G:On("ITEM_SEARCH_RESULTS_UPDATED", onItemResults)
+G:On("ITEM_SEARCH_RESULTS_ADDED", onItemResults)
 
 -- ---------------------------------------------------------------- posting
 function S:Deposit(duration)
