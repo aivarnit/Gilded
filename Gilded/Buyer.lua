@@ -5,8 +5,9 @@ G = G or _G.Gilded
 local B = {}
 G.Buyer = B
 
--- state: idle | searching | checking | ready | pricing | confirm | done
+-- state: idle | searching | checking | ready | buying | pricing | confirm | done
 B.state = "idle"
+B.sent = {} -- gear purchases sent to the auction house, by auction id, until it says they went through
 
 local FRESH = 20    -- a resale check older than this many seconds is done again before buying
 local MAX_PAGES = 5 -- extra pages of listings to read for that check
@@ -176,15 +177,23 @@ function B:Action()
       C_AuctionHouse.StartCommoditiesPurchase(self.itemID, self.pick.qty)
       setStatus("Getting final price...")
     else
-      local ok = pcall(C_AuctionHouse.PlaceBid, self.pick.auctionID, self.pick.cost)
-      if ok then
-        self.state = "done"
-        G.Seller:NotePaid(self.itemID, self.pick.cost / self.pick.qty)
-        setStatus("Bought " .. G.ItemName(self.itemID) .. " x" .. self.pick.qty .. ". Click to look for more.", "Next")
-      else
+      -- PlaceBid only sends the request; the auction house answers with an event (below)
+      local pick, itemID = self.pick, self.itemID
+      self.state = "buying"
+      self.sent[pick.auctionID] = { itemID = itemID, qty = pick.qty, cost = pick.cost }
+      setStatus("Buying " .. G.ItemName(itemID) .. " x" .. pick.qty .. "...")
+      if not pcall(C_AuctionHouse.PlaceBid, pick.auctionID, pick.cost) then
+        self.sent[pick.auctionID] = nil
         self.state = "idle"
         setStatus("Purchase failed. Try again from the list.")
+        return
       end
+      C_Timer.After(10, function()
+        if B.state == "buying" and B.pick == pick then
+          B.state = "idle"
+          setStatus("No answer from the auction house. Check your mail before buying it again.")
+        end
+      end)
     end
   elseif self.state == "confirm" and self.pick then
     C_AuctionHouse.ConfirmCommoditiesPurchase(self.itemID, self.pick.qty)
@@ -195,6 +204,24 @@ function B:Action()
     self:Start(self.itemID, self.opts)
   end
 end
+
+-- The answer to PlaceBid. It counts even if it comes late or you have moved on to another item.
+G:On("AUCTION_HOUSE_PURCHASE_COMPLETED", function(auctionID)
+  local p = auctionID and B.sent[auctionID]
+  if not p then return end
+  B.sent[auctionID] = nil
+  G.Seller:NotePaid(p.itemID, p.cost / p.qty)
+  if (B.state == "buying" or B.state == "idle") and B.pick and B.pick.auctionID == auctionID then
+    B.state = "done"
+    setStatus("Bought " .. G.ItemName(p.itemID) .. " x" .. p.qty .. ". Click to look for more.", "Next")
+  end
+end)
+
+G:On("AUCTION_HOUSE_SHOW_ERROR", function()
+  if B.state ~= "buying" then return end
+  B.state = "idle"
+  setStatus("The auction house didn't accept it (probably already sold, or not enough gold).")
+end)
 
 G:On("COMMODITY_PRICE_UPDATED", function(unitPrice, totalPrice)
   if B.state ~= "pricing" or not B.pick then return end

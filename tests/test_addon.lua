@@ -1192,6 +1192,10 @@ do
     check("the recheck never buys by itself", bids() == before)
     B:Action()
     check("buy anyway is your click", MOCK.calls[#MOCK.calls] == "bid:3@27000" and bids() == before + 1, MOCK.calls[#MOCK.calls])
+    check("buy anyway waits for the auction house too", B.state == "buying" and not (G.db.paid and G.db.paid[wand]), B.state)
+    MOCK.fire("AUCTION_HOUSE_PURCHASE_COMPLETED", 3)
+    check("and is saved once accepted", B.state == "done" and G.db.paid[wand].unit == 27000, B.text)
+    G.db.paid[wand] = nil
 
     -- break-even: 27000 / 0.95 = 28421.05, and you list 1c under the other copy
     buy(copy(3, 27000), copy(5, 28422))
@@ -1425,6 +1429,121 @@ do
   check("closing the AH resets", S.key == nil and S.state == "idle")
   check("sell page still fine", not (page.errText and page.errText._shown), page.errText and page.errText:GetText())
   MOCK.bags = {}
+end
+
+-- ---------------------------------------------------------------- identical sales are separate sales
+do
+  MOCK.items[41000] = { name = "Copper Ore", sell = 5 }
+  G.db.nameToID["copper ore"] = 41000
+  -- a mail sent at a fixed moment: what the game reports as days left shrinks as time passes
+  local function mail(sentAt, kind, amount)
+    local item = kind == "buyer" and { 41000, 20 } or nil
+    return { sentAt = sentAt, invoice = { kind or "seller", "Copper Ore", "Bob", amount or 1000, amount or 1000, 50, 50, 0, 0, 20 }, item = item }
+  end
+  local function look(...)
+    MOCK.inbox = { ... }
+    for _, m in ipairs(MOCK.inbox) do m.daysLeft = 30 - (MOCK.now - m.sentAt) / 86400 end
+    MOCK.fire("MAIL_INBOX_UPDATE")
+  end
+  local function booked(kind)
+    local n = 0
+    for _, e in ipairs(G.db.ledger) do if e.kind == (kind or "ahsale") and e.item == 41000 then n = n + 1 end end
+    return n
+  end
+  local function reset() G.db.ledger, G.db.ledgerSeen = {}, {}; look() end
+
+  reset()
+  local a, b = mail(MOCK.now - 1800), mail(MOCK.now - 1200)
+  look(a, b)
+  check("mail: two identical sales both count", booked() == 2 and G.Ledger:Totals() == 1900, booked())
+  look(a, b); look(b, a)
+  check("mail: looking again adds nothing", booked() == 2, booked())
+  AutoLootMailItem(1); MOCK.fire("MAIL_INBOX_UPDATE")
+  AutoLootMailItem(1); MOCK.fire("MAIL_INBOX_UPDATE")
+  check("mail: looting both adds nothing", booked() == 2, booked())
+
+  reset()
+  look(mail(MOCK.now - 60), mail(MOCK.now - 60), mail(MOCK.now - 60))
+  check("mail: three in the same second all count", booked() == 3, booked())
+
+  -- the first is looted before the second arrives
+  reset()
+  look(mail(MOCK.now))
+  AutoLootMailItem(1); MOCK.fire("MAIL_INBOX_UPDATE")
+  MOCK.now = MOCK.now + 1800
+  local second = mail(MOCK.now)
+  look(second)
+  check("mail: same sale again after looting counts", booked() == 2, booked())
+  -- the inbox can look empty for a moment, or belong to another character
+  look(); look(second)
+  check("mail: a mail that comes back is not counted twice", booked() == 2, booked())
+
+  -- the mailbox stays open and the game doesn't refresh the days left
+  MOCK.now = MOCK.now + 1500
+  MOCK.fire("MAIL_INBOX_UPDATE")
+  check("mail: stale days left is not a new mail", booked() == 2, booked())
+
+  -- more mail than the game shows at once: hidden mail isn't gone
+  local realNum = GetInboxNumItems
+  GetInboxNumItems = function() return #MOCK.inbox, #MOCK.inbox + 1 end
+  look()
+  GetInboxNumItems = realNum
+  MOCK.inbox = { second }; second.daysLeft = 30
+  MOCK.fire("MAIL_INBOX_UPDATE")
+  check("mail: hidden by a full mailbox is not counted twice", booked() == 2, booked())
+
+  reset()
+  look(mail(MOCK.now - 900, "buyer"), mail(MOCK.now - 600, "buyer"))
+  check("mail: two identical purchases both count", booked("ahbuy") == 2, booked("ahbuy"))
+  MOCK.inbox = {}
+end
+
+-- ---------------------------------------------------------------- gear purchases wait for the auction house
+do
+  local B, S = G.Buyer, G.Seller
+  MOCK.items[41001] = { name = "Iron Helm", sell = 100 }
+  G.Scanner.ahOpen = true
+  G.db.ledger = {}
+  G.db.paid = { [41001] = { unit = 200, t = MOCK.now } }
+  local function paid() return G.db.paid[41001].unit end
+  local function click(auctionID)
+    MOCK.itemResults[41001] = { { auctionID = auctionID, buyoutAmount = 900, quantity = 1 } }
+    B:Start(41001, { maxUnit = 1000 })
+    MOCK.fire("ITEM_SEARCH_RESULTS_UPDATED", { itemID = 41001 })
+    B:Action()
+  end
+  local function says(word) return (B.text or ""):find(word) ~= nil end
+
+  click(501)
+  check("buy: not bought until the auction house says so", not says("Bought") and paid() == 200, B.text)
+  local bids = #MOCK.calls
+  B:Action()
+  check("buy: a second click doesn't bid again", #MOCK.calls == bids)
+  MOCK.fire("AUCTION_HOUSE_SHOW_ERROR", 1)
+  check("buy: rejected", B.state == "idle" and says("didn't accept") and paid() == 200, B.text)
+
+  click(502)
+  MOCK.fire("AUCTION_HOUSE_PURCHASE_COMPLETED", 999)
+  check("buy: someone else's auction id is ignored", B.state == "buying" and paid() == 200)
+  MOCK.fire("AUCTION_HOUSE_PURCHASE_COMPLETED", 502)
+  check("buy: accepted", B.state == "done" and says("Bought") and B.actionLabel == "Next" and paid() == 900, B.text)
+
+  -- no answer, then a late one
+  G.db.paid[41001].unit = 200
+  click(503)
+  MOCK.flush(10)
+  check("buy: no answer is not a purchase", B.state == "idle" and says("No answer") and paid() == 200, B.text)
+  MOCK.fire("AUCTION_HOUSE_PURCHASE_COMPLETED", 503)
+  check("buy: a late answer still counts", paid() == 900 and says("Bought"), B.text)
+
+  -- moved on to something else before the answer came
+  G.db.paid[41001].unit = 200
+  click(504)
+  B:Start(2589, { maxUnit = 13 })
+  MOCK.fire("AUCTION_HOUSE_PURCHASE_COMPLETED", 504)
+  check("buy: answer after moving on keeps the new search", paid() == 900 and B.state == "searching" and B.itemID == 2589, B.state)
+  B:Cancel()
+  G.db.paid = {}
 end
 
 print(("%d passed, %d failed"):format(passed, failed))
