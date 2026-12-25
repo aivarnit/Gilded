@@ -66,7 +66,8 @@ Vendor Flips   Every auction priced BELOW what a vendor pays for it, sorted by
 Named Gear     Random-name gear ("of the Bear", "of Healing") listed for less than its
                name is worth. Gilded learns what each name adds from all the gear
                you scan, so it can value a combination that's rarely listed. Shows
-               the price after the AH cut and deposit, and how sure it is. Values are
+               the profit after the AH cut, the 24h deposit (red if you couldn't
+               afford to list it), and how sure it is. Values are
                estimates from asking prices. Needs in-game scans: the live feed
                doesn't include the names. Click for the chart, Shift+click to buy.
 

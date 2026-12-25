@@ -234,6 +234,7 @@ end
 -- ---------------------------------------------------------------- deposit
 -- Learn what share of the vendor price the AH asks as deposit by asking the game about the
 -- most valuable listable item in your bags. No formula is hard-coded; unknown stays unknown.
+-- Listings run 2h, 8h or 24h and the deposit grows with the time; gear needs the full 24h.
 function N:LearnDeposit()
   local AH = C_AuctionHouse
   if not (AH and AH.CalculateItemDeposit and ItemLocation and ItemLocation.CreateFromBagAndSlot) then return end
@@ -247,12 +248,12 @@ function N:LearnDeposit()
   end
   if best < 100 then return end -- rounding would drown the answer
   local ok, deposit = pcall(function()
-    return AH.CalculateItemDeposit(ItemLocation:CreateFromBagAndSlot(bag, slot), 2, 1) -- 2 = the middle duration
+    return AH.CalculateItemDeposit(ItemLocation:CreateFromBagAndSlot(bag, slot), 3, 1) -- 3 = the longest, 24h
   end)
-  if ok and type(deposit) == "number" and deposit > 0 then G.db.depositRate = deposit / best end
+  if ok and type(deposit) == "number" and deposit > 0 then G.db.depositRate24 = deposit / best end
 end
 function N:Deposit(key)
-  local rate, v = G.db.depositRate, G.Vendor:Sell(key, true)
+  local rate, v = G.db.depositRate24, G.Vendor:Sell(key, true)
   if rate and v then return math.max(1, math.floor(rate * v + 0.5)) end
 end
 G:Listen("AH", function(open)
@@ -262,7 +263,8 @@ end)
 -- ---------------------------------------------------------------- deals
 -- Named gear listed under its estimated value. Rows: { key, name, qty, cheapest, resale, net,
 -- profit, ret, deposit, est, conf, sold, maxBuy, nextListing, miss = { field = true } }.
--- profit is for ONE item, after the AH cut and (when known) the deposit.
+-- profit is for ONE item that sells, after the AH cut. The deposit isn't part of it: you get it
+-- back on a sale and lose it if the listing expires, but you need the gold to list at all.
 function N:Deals()
   local F = G.settings.names
   local cut, minGain = G.settings.ahCut or 0.05, G.settings.minFlipProfit or 0
@@ -288,7 +290,7 @@ function N:Deals()
         local cheapest = math.huge
         for _, l in ipairs(listings) do cheapest = math.min(cheapest, l[1]) end
         local deposit = self:Deposit(key)
-        local function limit(resale) return (resale * (1 - cut) - (deposit or 0)) / (1 + F.minProfit) end
+        local function limit(resale) return resale * (1 - cut) / (1 + F.minProfit) end
         -- sell just under the next listing that isn't itself a deal
         local resale, nextListing = est.price, nil
         local from = math.max(limit(resale), cheapest)
@@ -296,7 +298,7 @@ function N:Deals()
           if p > from then nextListing = p; break end
         end
         if nextListing and nextListing - 1 < resale then resale = nextListing - 1 end
-        local net = resale * (1 - cut) - (deposit or 0)
+        local net = resale * (1 - cut)
         local profit, maxBuy = net - cheapest, limit(resale)
         if profit > 0 and profit >= minGain then
           local qty = 0
