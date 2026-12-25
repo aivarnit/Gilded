@@ -126,7 +126,8 @@ and any errors. Paste that when reporting a problem.
 ---------------
 - Every purchase needs your click. That's a Blizzard rule, and it's safer.
 - Random-enchant gear ("of the Bear") is priced per name from your own scans.
-  The live feed lumps all names of an item together.
+  The live feed lumps all names of an item together. Gear from scans
+  made by older versions was saved without its name: scan again to fill Named Gear.
 - Vendor prices for mats sold by NPCs (thread, vials, flux, dyes) are learned
   the first time you open a merchant that sells them. Until then those mats are
   priced from the AH.

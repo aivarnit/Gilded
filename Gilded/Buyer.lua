@@ -25,17 +25,8 @@ function B:Start(itemID, opts)
   self.state = "searching"
   self.commodity, self.pick, self.itemKey = nil, nil, nil
   setStatus("Searching " .. G.ItemName(itemID) .. "...")
-  local key = G.SearchKey(itemID)
-  self.itemKey = key
-  C_AuctionHouse.SendSearchQuery(key, sorts(), true)
-  if G.Suffix(itemID) ~= 0 then
-    -- if the AH doesn't take the variant's suffix, search the base item and pick the variant out
-    C_Timer.After(3, function()
-      if B.state == "searching" and B.itemID == itemID then
-        pcall(C_AuctionHouse.SendSearchQuery, G.SearchKey(itemID, true), sorts(), true)
-      end
-    end)
-  end
+  self.itemKey = G.SearchKey(itemID)
+  G.SendSearch(itemID, sorts())
   C_Timer.After(8, function()
     if B.state == "searching" and B.itemID == itemID then
       setStatus("No results for " .. G.ItemName(itemID) .. ". It may have sold, or needs a search in the normal AH window.")
@@ -83,7 +74,7 @@ G:On("COMMODITY_SEARCH_RESULTS_UPDATED", function(itemID)
 end)
 
 -- regular items (gear etc.): one auction at a time, cheapest first
-G:On("ITEM_SEARCH_RESULTS_UPDATED", function(itemKey)
+local function onItemResults(itemKey)
   if B.state ~= "searching" or not itemKey or itemKey.itemID ~= G.BaseID(B.itemID) then return end
   B.commodity = false
   local cap = B.opts.maxUnit
@@ -91,9 +82,7 @@ G:On("ITEM_SEARCH_RESULTS_UPDATED", function(itemKey)
   local n = C_AuctionHouse.GetNumItemSearchResults(itemKey) or 0
   for i = 1, n do
     local r = C_AuctionHouse.GetItemSearchResultInfo(itemKey, i)
-    -- a named item must be proven to be that name, or a cheap wrong one could be bought
-    local sure = G.Suffix(B.itemID) == 0 or (r and r.itemLink) or itemKey.itemSuffix == G.Suffix(B.itemID)
-    if r and sure and r.buyoutAmount and not r.containsOwnerItem and (not want or r.auctionID == want) and G.ResultMatches(r, B.itemID) then
+    if r and r.buyoutAmount and not r.containsOwnerItem and (not want or r.auctionID == want) and G.ResultMatches(r, B.itemID) then
       local units = G.AuctionUnits(B.itemID, r.quantity)
       local unit = r.buyoutAmount / units
       if cap and unit >= cap then break end
@@ -103,9 +92,17 @@ G:On("ITEM_SEARCH_RESULTS_UPDATED", function(itemKey)
       return
     end
   end
+  if G.Suffix(B.itemID) ~= 0 then
+    if (itemKey.itemSuffix or 0) ~= 0 then return end -- the AH window's search for another name
+    -- cheaper names can fill the first page; rows are sorted by price, so stop at the cap
+    local last = n > 0 and C_AuctionHouse.GetItemSearchResultInfo(itemKey, n)
+    if last and not (cap and last.buyoutAmount and last.buyoutAmount >= cap) and G.MoreResults(itemKey) then return end
+  end
   B.state = "idle"
   setStatus("Nothing left under " .. G.Money(cap) .. " for " .. G.ItemName(B.itemID) .. ".")
-end)
+end
+G:On("ITEM_SEARCH_RESULTS_UPDATED", onItemResults)
+G:On("ITEM_SEARCH_RESULTS_ADDED", onItemResults)
 
 -- Called from a button click (hardware event).
 function B:Action()
