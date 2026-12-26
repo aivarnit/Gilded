@@ -280,6 +280,18 @@ function P:Reference(itemID)
   if p and (p.market or p.min) then return p.market or p.min, "market", 0, 1 end
 end
 
+-- How many of the past days Reference uses were within 25% of their median. Returns agreeing, days.
+function P:Agreement(itemID)
+  local usual, src, total = self:Reference(itemID)
+  if src ~= "history" then return 0, 0 end
+  local today, agree = G.Day(), 0
+  for day, v in pairs(self:Days(itemID)) do
+    local price = v[2] or v[1]
+    if day < today and day >= today - 14 and price >= usual * 0.75 and price <= usual * 1.25 then agree = agree + 1 end
+  end
+  return agree, total
+end
+
 -- Days of history for an item: { {day, low, market, open, close, high, listed}, ... } sorted
 -- Candles read like a trading chart: each day opens where the day before closed, so the body
 -- shows how far the price moved since yesterday (green up, red down). The wick is the day's

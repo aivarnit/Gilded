@@ -37,7 +37,8 @@ local DEFAULTS = {
     names = {              -- Named Gear filters (also on the tab)
       maxPrice = 0,        -- skip gear listed above this (copper, 0 = any)
       minProfit = 0.60,    -- profit after the AH cut, as a share of the price
-      minConf = 2,         -- 1 = any estimate, 2 = medium or better, 3 = high only
+      minConf = 2,         -- price data: 1 = any estimate, 2 = medium or better, 3 = high only
+      minSales = 0,        -- sells at least this many a day (0 = any, also when unknown)
       near = false,        -- also show gear that misses just one of these
     },
     sellDuration = 3,      -- Sell tab: 1 = 2h, 2 = 8h, 3 = 24h

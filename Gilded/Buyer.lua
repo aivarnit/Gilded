@@ -211,6 +211,7 @@ G:On("AUCTION_HOUSE_PURCHASE_COMPLETED", function(auctionID)
   if not p then return end
   B.sent[auctionID] = nil
   G.Seller:NotePaid(p.itemID, p.cost / p.qty)
+  G.Scanner.bought[p.itemID] = (G.Scanner.bought[p.itemID] or 0) + p.qty
   if (B.state == "buying" or B.state == "idle") and B.pick and B.pick.auctionID == auctionID then
     B.state = "done"
     setStatus("Bought " .. G.ItemName(p.itemID) .. " x" .. p.qty .. ". Click to look for more.", "Next")

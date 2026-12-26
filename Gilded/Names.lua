@@ -15,6 +15,9 @@ G.Names = N
 local MAX_AGE = 14 * 86400 -- ignore prices older than this
 local MIN_NAME = 3         -- a name needs this many other pieces of gear before it counts
 local MIN_OTHERS = 2       -- and the piece itself this many listings under other names
+local AGREE_DAYS = 3       -- "High" needs this many past days of the exact item at about the same price
+local SALES_HOURS = 2      -- scans covering less than this say too little about how fast gear sells
+-- How much price data is behind an estimate. It says nothing about whether the item will sell.
 N.CONF_LABEL = { "Low", "Medium", "High" }
 
 -- ---------------------------------------------------------------- names
@@ -182,8 +185,10 @@ local function nameValue(list, skipBase)
   return m, pieces
 end
 
--- Estimated price of a named item: { price, conf (1-3), mult, pieces, others, own, days, src }
+-- Estimated price of a named item: { price, conf (1-3), mult, pieces, others, own, days, agree, src }
 -- or nil plus "name" / "piece" when there isn't enough to go on.
+-- conf 3 needs all of: plenty of other gear to learn from, several past days of this exact item
+-- that agree with each other, and an estimate from its name that agrees with them.
 function N:Estimate(key)
   local M = self:Build()
   if M.est[key] ~= nil then return M.est[key] or nil, M.why[key] end
@@ -197,6 +202,9 @@ function N:Compute(M, key)
   local me = M.obs[key]
   local own, days = me and me.own, me and me.days or 0
   local est, why
+  local agree = 0
+  if own then agree = G.Prices:Agreement(key) end
+  local steady = agree >= AGREE_DAYS and agree * 3 >= days * 2
   local kind = kindOf(base)
   local m, pieces = nameValue(M.byName[kind .. "|" .. name], base)
   local mixed = false
@@ -213,9 +221,10 @@ function N:Compute(M, key)
     if others >= MIN_OTHERS then
       local conf = 1
       if not mixed and pieces >= 5 and others >= 3 then conf = 2 end
-      if not mixed and pieces >= 10 and others >= 4 then conf = 3 end
-      est = { price = math.floor(math.exp(median(t, true) + m) + 0.5), conf = conf, mult = math.exp(m),
-              pieces = pieces, others = others, mixed = mixed, days = days, own = own, src = "names" }
+      local price = math.floor(math.exp(median(t, true) + m) + 0.5)
+      if not mixed and pieces >= 10 and others >= 4 and steady and price <= own * 1.5 and own <= price * 1.5 then conf = 3 end
+      est = { price = price, conf = conf, mult = math.exp(m),
+              pieces = pieces, others = others, mixed = mixed, days = days, own = own, agree = agree, src = "names" }
     else
       why = "piece"
     end
@@ -224,10 +233,10 @@ function N:Compute(M, key)
   end
   if own and days >= 3 then
     -- its own price history is better evidence; when both exist, believe the lower one
-    if not est then est = { price = own, conf = 1, days = days, own = own, src = "history" }
+    if not est then est = { price = own, conf = 1, days = days, own = own, agree = agree, src = "history" }
     else
       if own < est.price then est.price, est.src = own, "history" end
-      est.conf = math.max(est.conf, 2)
+      if steady then est.conf = math.max(est.conf, 2) end
     end
   end
   return est, why
@@ -263,15 +272,24 @@ G:Listen("AH", function(open)
 end)
 
 -- ---------------------------------------------------------------- deals
+-- Sales a day, or nil plus the hours of scans so far when that's too little to go on: one copy
+-- gone between two scans 15 minutes apart would otherwise read as 96 a day.
+function N.SoldPerDay(key)
+  local sales = G.Prices:Sales(key)
+  if not sales then return nil, 0 end
+  if sales.src == "scan" and sales.hours < SALES_HOURS then return nil, sales.hours end
+  return sales.perDay
+end
+
 -- Named gear listed under its estimated value. Rows: { key, name, qty, cheapest, resale, net,
--- profit, ret, deposit, est, conf, sold, maxBuy, nextListing, miss = { field = true },
+-- profit, ret, deposit, est, conf, sold, listed, maxBuy, nextListing, miss = { field = true },
 -- deal = what Recheck needs just before buying }.
 -- profit is for ONE item that sells, after the AH cut. The deposit isn't part of it: you get it
 -- back on a sale and lose it if the listing expires, but you need the gold to list at all.
 function N:Deals()
   local F = G.settings.names
   local cut, minGain = G.settings.ahCut or 0.05, G.settings.minFlipProfit or 0
-  local out, hidden = {}, { unknown = 0, price = 0, profit = 0, conf = 0 }
+  local out, hidden = {}, { unknown = 0, price = 0, profit = 0, conf = 0, rival = 0, nosales = 0, slowsales = 0 }
   local current = G.Scanner:CurrentListings()
   -- the same name on the same piece competes, even when the client uses two ids for it
   local rivals = {}
@@ -294,29 +312,35 @@ function N:Deals()
         for _, l in ipairs(listings) do cheapest = math.min(cheapest, l[1]) end
         local deposit = self:Deposit(key)
         local function limit(resale) return resale * (1 - cut) / (1 + F.minProfit) end
-        -- sell just under the next listing that isn't itself a deal
-        local resale, nextListing = est.price, nil
-        local from = math.max(limit(resale), cheapest)
+        -- buy one, sell it just under the cheapest copy left; other bargains are competition too
+        local resale = est.price
         local known = rivals[G.BaseID(key) .. "|" .. N.NameOf(key)]
-        for _, p in ipairs(known) do
-          if p > from then nextListing = p; break end
-        end
+        local nextListing = known[1] < cheapest and known[1] or known[2]
         if nextListing and nextListing - 1 < resale then resale = nextListing - 1 end
         local net = resale * (1 - cut)
         local profit, maxBuy = net - cheapest, limit(resale)
+        -- a bargain on its own, but not once you have to undercut the other copy
+        local alone = est.price * (1 - cut) - cheapest
+        if profit / cheapest < F.minProfit and alone >= minGain and alone / cheapest >= F.minProfit then hidden.rival = hidden.rival + 1 end
         if profit > 0 and profit >= minGain then
           local qty = 0
           for _, l in ipairs(listings) do if l[1] <= maxBuy then qty = qty + l[2] end end
           local miss, misses = {}, 0
           local function fail(what) miss[what] = true; misses = misses + 1; hidden[what] = hidden[what] + 1 end
           if (F.maxPrice or 0) > 0 and cheapest > F.maxPrice then fail("price") end
-          if profit / cheapest < F.minProfit then fail("profit") end
+          if profit / cheapest < F.minProfit then
+            miss.profit, misses = true, misses + 1
+            if alone / cheapest < F.minProfit then hidden.profit = hidden.profit + 1 end -- else counted as rival
+          end
           if est.conf < F.minConf then fail("conf") end
+          local sold = N.SoldPerDay(key)
+          if (F.minSales or 0) > 0 and (sold or 0) < F.minSales then
+            fail(sold and "slowsales" or "nosales")
+          end
           if misses == 0 or (F.near and misses == 1) then
-            local sales = G.Prices:Sales(key)
             out[#out + 1] = { key = key, name = N.NameOf(key), qty = math.max(qty, 1), cheapest = cheapest, resale = resale,
               net = net, profit = profit, ret = profit / cheapest, deposit = deposit, est = est, conf = est.conf,
-              sold = sales and sales.perDay, maxBuy = maxBuy, nextListing = nextListing, miss = miss, near = misses > 0,
+              sold = sold, listed = #known, maxBuy = maxBuy, nextListing = nextListing, miss = miss, near = misses > 0,
               deal = { resale = resale, known = known } }
           end
         end
