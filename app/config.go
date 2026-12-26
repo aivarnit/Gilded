@@ -105,6 +105,24 @@ func (c *Config) HistoryURL() string {
 	return "https://github.com/" + c.Repo + "/releases/download/feed/history-" + c.Region + ".json.gz"
 }
 
+// addonURLOverride and releaseURLOverride are for tests.
+var addonURLOverride, releaseURLOverride string
+
+// AddonURL is the addon the feed workflow rebuilds from the main branch with every price update.
+func (c *Config) AddonURL() string {
+	if addonURLOverride != "" {
+		return addonURLOverride
+	}
+	return "https://github.com/" + c.Repo + "/releases/download/feed/Gilded.zip"
+}
+
+func (c *Config) LatestReleaseURL() string {
+	if releaseURLOverride != "" {
+		return releaseURLOverride
+	}
+	return "https://api.github.com/repos/" + c.Repo + "/releases/latest"
+}
+
 func (c *Config) FeedURL() string {
 	if feedURLOverride != "" {
 		return feedURLOverride

@@ -12,6 +12,7 @@ import (
 
 func main() {
 	tray := flag.Bool("tray", false, "start minimized to the tray (used when starting with Windows)")
+	updated := flag.Bool("updated", false, "started by the launcher after it updated itself")
 	flag.Parse()
 
 	dir := configDir()
@@ -19,10 +20,15 @@ func main() {
 	if f, err := os.OpenFile(filepath.Join(dir, "gilded.log"), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644); err == nil {
 		log.SetOutput(f)
 	}
+	first := acquireSingleInstance()
+	for i := 0; *updated && !first && i < 60; i++ { // the old version is still closing
+		time.Sleep(250 * time.Millisecond)
+		first = acquireSingleInstance()
+	}
 	cfg := LoadConfig(dir)
 
 	// Already running? Ask that copy to show its window and quit.
-	if !acquireSingleInstance() {
+	if !first {
 		if cfg.Port > 0 {
 			req, _ := http.NewRequest("GET", "http://127.0.0.1:"+itoa(cfg.Port)+"/api/show", nil)
 			req.Header.Set("X-Gilded-Token", cfg.Token)
@@ -32,6 +38,10 @@ func main() {
 			}
 		}
 		return
+	}
+
+	if exe, err := os.Executable(); err == nil {
+		go removeOldExe(exe)
 	}
 
 	app := NewApp(cfg)

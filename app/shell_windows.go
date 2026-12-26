@@ -6,6 +6,7 @@ import (
 	_ "embed"
 	"log"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"sync"
@@ -135,6 +136,16 @@ func closeWindow() {
 
 func runShell(app *App, show bool) {
 	app.showWindow = func() { showWindow(app) }
+	app.restart = func(exe string) {
+		if err := exec.Command(exe, "--updated").Start(); err != nil {
+			// the new version is in place, so opening Gilded by hand works too
+			log.Printf("restart after update: %v", err)
+			fatal("The launcher was updated but couldn't restart itself. Quit Gilded from the tray and open it again.")
+			return
+		}
+		closeWindow()
+		systray.Quit()
+	}
 	systray.Run(func() {
 		systray.SetIcon(iconICO)
 		systray.SetTitle("Gilded")
@@ -142,12 +153,14 @@ func runShell(app *App, show bool) {
 
 		mOpen := systray.AddMenuItem("Open Gilded", "Show the Gilded window")
 		mSync := systray.AddMenuItem("Sync prices now", "Download the latest prices")
+		mAddon := systray.AddMenuItem("Sync addon", "Get the newest addon and prices, then /reload in game")
 		mFolder := systray.AddMenuItem("Open AddOns folder", "")
 		systray.AddSeparator()
 		mQuit := systray.AddMenuItem("Quit", "Stop Gilded (prices stop updating)")
 
 		mOpen.Click(func() { showWindow(app) })
 		mSync.Click(func() { app.TriggerSync(true) })
+		mAddon.Click(func() { go func() { _ = app.SyncAddon() }() })
 		mFolder.Click(func() {
 			if d := app.addonsDir(); d != "" {
 				openPath(d)

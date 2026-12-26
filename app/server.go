@@ -74,6 +74,8 @@ func (a *App) Handler() http.Handler {
 	post("/api/sync", func(w http.ResponseWriter, r *http.Request) {
 		result(w, a.Sync(r.URL.Query().Get("force") == "1"))
 	})
+	post("/api/sync-addon", func(w http.ResponseWriter, r *http.Request) { result(w, a.SyncAddon()) })
+	post("/api/sync-launcher", func(w http.ResponseWriter, r *http.Request) { result(w, a.SyncLauncher()) })
 	post("/api/install", func(w http.ResponseWriter, r *http.Request) { result(w, a.InstallAddonNow()) })
 	post("/api/detect", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"found": FindWow()})

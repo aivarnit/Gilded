@@ -47,6 +47,14 @@
   input[type=text] { width: 100%; }
   .switch { display: flex; align-items: center; gap: 8px; cursor: pointer; }
   .switch input { accent-color: var(--gold); width: 16px; height: 16px; }
+  .drop { position: relative; }
+  .menu { position: absolute; left: 0; bottom: calc(100% + 6px); width: 300px; z-index: 10; padding: 4px;
+    background: #2a231a; border: 1px solid var(--gold-dim); border-radius: 8px; box-shadow: 0 6px 20px #000c; }
+  .menu[hidden] { display: none; }
+  .menu button { display: block; width: 100%; text-align: left; background: transparent; border: 0;
+    color: var(--gold); padding: 8px 10px; }
+  .menu button:hover, .menu button:focus-visible { background: #3a3024; filter: none; outline: none; }
+  .menu small { display: block; color: var(--muted); font-weight: 400; }
   .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
   .msg { min-height: 20px; margin-top: 6px; }
   footer { color: var(--muted); font-size: 12px; display: flex; justify-content: space-between; margin-top: 4px; }
@@ -60,7 +68,7 @@
   <span id="pill" class="pill">loading</span>
 </header>
 
-<div id="update" class="banner">A new version of the Gilded app is out: <b id="updVer"></b>. <a id="updLink">Download it</a></div>
+<div id="update" class="banner">A new version of the Gilded app is out: <b id="updVer"></b>. <a id="updNow">Update now</a> or <a id="updLink">see what's new</a></div>
 
 <div class="grid">
   <div class="card">
@@ -69,7 +77,13 @@
     <div class="muted" id="feedDetail">&nbsp;</div>
     <div class="msg" id="syncMsg"></div>
     <div class="row">
-      <button id="btnSync">Sync now</button>
+      <div class="drop">
+        <button id="btnSync" aria-haspopup="menu" aria-expanded="false">Sync &#9652;</button>
+        <div class="menu" id="syncMenu" role="menu" hidden>
+          <button role="menuitem" id="syncAddon">Addon<small>Newest addon and prices. Then type /reload in game; WoW can stay open.</small></button>
+          <button role="menuitem" id="syncLauncher">Launcher<small>Newest version of this app. It restarts by itself.</small></button>
+        </div>
+      </div>
       <button class="ghost" id="btnFolder">Open AddOns folder</button>
     </div>
   </div>
@@ -160,17 +174,19 @@ function render(st) {
   const m = $("syncMsg");
   if (st.lastError) { m.className = "msg err"; m.textContent = st.lastError; }
   else { m.className = "msg okc"; m.textContent = st.lastResult || ""; }
-  $("btnSync").disabled = st.syncing || !st.wowOk;
+  $("btnSync").disabled = st.syncing;
+  $("syncAddon").disabled = !st.wowOk;
+  if (st.syncing) openMenu(false);
   $("btnFolder").disabled = !st.wowOk;
 
   if (!st.wowOk) { $("addonState").textContent = "WoW folder not set"; $("addonDetail").textContent = "Pick it in Settings below."; }
   else if (!st.addonInstalled) { $("addonState").textContent = "Not installed"; $("addonDetail").textContent = "Click Install addon, then restart WoW."; }
   else {
     $("addonState").textContent = "Installed · v" + st.addonInstalled;
-    $("addonDetail").textContent = st.addonInstalled === st.addonBundled ? "Up to date."
-      : "This app includes v" + st.addonBundled + ".";
+    $("addonDetail").textContent = "To update it, click Sync, then Addon.";
   }
-  $("btnInstall").textContent = st.addonInstalled ? (st.addonInstalled === st.addonBundled ? "Reinstall addon" : "Update addon") : "Install addon";
+  // once installed, Sync > Addon updates and repairs it
+  $("btnInstall").style.display = st.addonInstalled ? "none" : "";
   $("btnInstall").disabled = !st.wowOk;
 
   if (!editingPath) $("wowPath").value = st.wowPath || "";
@@ -203,7 +219,22 @@ async function act(path, body, msgEl) {
   return j;
 }
 
-$("btnSync").onclick = async () => { $("btnSync").disabled = true; await act("/api/sync?force=1", {}); };
+function openMenu(open) {
+  $("syncMenu").hidden = !open;
+  $("btnSync").setAttribute("aria-expanded", open);
+}
+async function sync(path) {
+  openMenu(false);
+  $("btnSync").disabled = true;
+  $("addonMsg").textContent = "";
+  $("syncMsg").className = "msg muted"; $("syncMsg").textContent = "Downloading...";
+  await act(path, {});
+}
+$("btnSync").onclick = () => openMenu($("syncMenu").hidden);
+$("syncAddon").onclick = () => sync("/api/sync-addon");
+$("syncLauncher").onclick = $("updNow").onclick = () => sync("/api/sync-launcher");
+document.addEventListener("click", e => { if (!e.target.closest(".drop")) openMenu(false); });
+document.addEventListener("keydown", e => { if (e.key === "Escape") { openMenu(false); $("btnSync").focus(); } });
 $("btnFolder").onclick = () => act("/api/open-addons", {});
 $("btnInstall").onclick = async () => {
   const j = await act("/api/install", {}, $("addonMsg"));

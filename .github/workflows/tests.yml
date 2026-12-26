@@ -25,3 +25,15 @@ jobs:
         with:
           name: Gilded-build
           path: dist/*
+  # the launcher replaces its own running .exe, which only Windows can really test
+  windows:
+    runs-on: windows-latest
+    env:
+      GOPROXY: direct
+      GOSUMDB: "off"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+      - run: go test ./app/

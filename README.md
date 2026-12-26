@@ -35,7 +35,12 @@ updating by themselves, use the app instead:
    If it can't find WoW, paste the folder (the one that contains `_forever_`) in Settings.
 3. Restart WoW once. After that, type `/reload` whenever you want the newest prices.
    The app checks for new ones every 15 minutes, and they change about once an hour.
-4. Optional: tick **Start Gilded with Windows**. Closing the window keeps it in the tray.
+4. To update, click **Sync** and pick one:
+   - **Addon** gets the newest addon and prices. Type `/reload` in game to load them; WoW and
+     the app can stay open. This is the same build as `Gilded.zip` above, so it can be newer
+     than the latest release.
+   - **Launcher** updates the app itself from the latest release and restarts it.
+5. Optional: tick **Start Gilded with Windows**. Closing the window keeps it in the tray.
 
 **"Windows protected your PC"?** The app isn't code-signed (signing certificates cost money),
 so Windows SmartScreen warns about any new unsigned app. Click **More info → Run anyway**.

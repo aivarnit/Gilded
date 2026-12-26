@@ -1,11 +1,9 @@
 package main
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
-	"net/http"
 	"os"
 	"path/filepath"
 	"sort"
@@ -37,11 +35,13 @@ type App struct {
 	latestURL   string
 	onChange    func() // shell hook (tray tooltip)
 	showWindow  func()
+	exePath     func() (string, error)
+	restart     func(exe string) // start exe and quit; nil when the shell can't
 	syncTrigger chan bool
 }
 
 func NewApp(cfg *Config) *App {
-	return &App{cfg: cfg, syncTrigger: make(chan bool, 1)}
+	return &App{cfg: cfg, syncTrigger: make(chan bool, 1), exePath: os.Executable}
 }
 
 func (a *App) userAgent() string { return "GildedApp/" + version }
@@ -74,8 +74,10 @@ func (a *App) EnsureWow() {
 	}
 }
 
-// Sync downloads the feed (if new) and writes SyncData.lua. force ignores the ETag.
-func (a *App) Sync(force bool) error {
+var errNoWow = errors.New("WoW: Forever folder not set. Pick it in Settings")
+
+// run does one sync job at a time and records how it went for the window and tray.
+func (a *App) run(job func() error) error {
 	a.mu.Lock()
 	if a.syncing {
 		a.mu.Unlock()
@@ -86,7 +88,7 @@ func (a *App) Sync(force bool) error {
 	a.mu.Unlock()
 	a.changed()
 
-	err := a.doSync(force)
+	err := job()
 
 	a.mu.Lock()
 	a.syncing = false
@@ -94,16 +96,30 @@ func (a *App) Sync(force bool) error {
 		a.lastError = err.Error()
 	}
 	a.mu.Unlock()
-	a.cfg.LastCheck = time.Now().Unix()
-	_ = a.cfg.Save()
 	a.changed()
 	return err
+}
+
+func (a *App) setResult(msg string) {
+	a.mu.Lock()
+	a.lastResult = msg
+	a.mu.Unlock()
+}
+
+// Sync downloads the feed (if new) and writes SyncData.lua. force ignores the ETag.
+func (a *App) Sync(force bool) error {
+	return a.run(func() error {
+		err := a.doSync(force)
+		a.cfg.LastCheck = time.Now().Unix()
+		_ = a.cfg.Save()
+		return err
+	})
 }
 
 func (a *App) doSync(force bool) error {
 	wow := NormalizeWowPath(a.cfg.WowPath)
 	if wow == "" {
-		return errors.New("WoW: Forever folder not set. Pick it in Settings")
+		return errNoWow
 	}
 	addons := AddonsDir(wow)
 	if a.cfg.AutoUpdateAddon {
@@ -186,7 +202,7 @@ func (a *App) setHouses(f *Feed) {
 func (a *App) InstallAddonNow() error {
 	wow := NormalizeWowPath(a.cfg.WowPath)
 	if wow == "" {
-		return errors.New("WoW: Forever folder not set. Pick it in Settings")
+		return errNoWow
 	}
 	if err := InstallAddon(AddonsDir(wow)); err != nil {
 		return err
@@ -222,25 +238,11 @@ func (a *App) TriggerSync(force bool) {
 	}
 }
 
-// checkAppUpdate looks at the repo's latest release (the feed release is a prerelease,
-// so it never counts).
+// checkAppUpdate keeps the "new version" banner current.
 func (a *App) checkAppUpdate() {
 	for {
-		req, _ := http.NewRequest("GET", "https://api.github.com/repos/"+a.cfg.Repo+"/releases/latest", nil)
-		req.Header.Set("User-Agent", a.userAgent())
-		req.Header.Set("Accept", "application/vnd.github+json")
-		if resp, err := httpClient.Do(req); err == nil {
-			var rel struct {
-				Tag string `json:"tag_name"`
-				URL string `json:"html_url"`
-			}
-			if resp.StatusCode == 200 && json.NewDecoder(resp.Body).Decode(&rel) == nil && rel.Tag != "" {
-				a.mu.Lock()
-				a.latestApp, a.latestURL = rel.Tag, rel.URL
-				a.mu.Unlock()
-				a.changed()
-			}
-			resp.Body.Close()
+		if _, err := a.latestRelease(); err != nil {
+			log.Printf("app update check: %v", err)
 		}
 		time.Sleep(12 * time.Hour)
 	}
