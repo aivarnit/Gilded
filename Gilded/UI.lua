@@ -1037,8 +1037,10 @@ UI.builders.names = function(page)
       function() return F.maxPrice end, function(v) F.maxPrice = v; changed() end },
     { 130, function() return { { 0.3, "Profit: 30%+" }, { 0.6, "Profit: 60%+" }, { 1, "Profit: 100%+" }, { 2, "Profit: 200%+" } } end,
       function() return F.minProfit end, function(v) F.minProfit = v; changed() end },
-    { 160, function() return { { 1, "Sure: any" }, { 2, "Sure: medium+" }, { 3, "Sure: high only" } } end,
+    { 160, function() return { { 1, "Price data: any" }, { 2, "Price data: medium+" }, { 3, "Price data: high only" } } end,
       function() return F.minConf end, function(v) F.minConf = v; changed() end },
+    { 130, function() return { { 0, "Sold/day: any" }, { 0.5, "Sold/day: 0.5+" }, { 1, "Sold/day: 1+" }, { 3, "Sold/day: 3+" } } end,
+      function() return F.minSales end, function(v) F.minSales = v; changed() end },
   }
   local prev
   for _, f in ipairs(filters) do
@@ -1057,7 +1059,7 @@ UI.builders.names = function(page)
 
   local function pct(x) return math.floor(x * 100 + 0.5) .. "%" end
   local list = List(page, {
-    { title = "Item", width = 226, text = function(r) return itemCell(r.key) end, sort = function(r) return select(2, G.ItemName(r.key)) or "" end },
+    { title = "Item", width = 214, text = function(r) return itemCell(r.key) end, sort = function(r) return select(2, G.ItemName(r.key)) or "" end },
     { title = "Buy now", width = 80, align = "RIGHT", text = function(r) return (r.miss.price and RED or "") .. G.MoneyShort(r.cheapest) .. (r.miss.price and "|r" or "") end, sort = function(r) return r.cheapest end },
     { title = "Sells at", width = 84, align = "RIGHT", text = function(r) return "~" .. G.MoneyShort(r.resale) end, sort = function(r) return r.resale end },
     { title = "Deposit", width = 70, align = "RIGHT", text = function(r)
@@ -1066,9 +1068,11 @@ UI.builders.names = function(page)
         return r.cheapest + r.deposit > GetMoney() and (RED .. G.MoneyShort(r.deposit) .. "|r") or G.MoneyShort(r.deposit) end, sort = function(r) return r.deposit end },
     { title = "Profit", width = 84, align = "RIGHT", text = function(r) return GREEN .. G.MoneyShort(r.profit) .. "|r" end, sort = function(r) return r.profit end },
     { title = "Return", width = 56, align = "RIGHT", text = function(r) return (r.miss.profit and RED or GREEN) .. pct(r.ret) .. "|r" end, sort = function(r) return r.ret end },
-    { title = "Sure", width = 60, align = "RIGHT", text = function(r)
+    { title = "Price data", width = 72, align = "RIGHT", text = function(r)
         return (r.miss.conf and RED or (r.conf == 3 and GREEN or (r.conf == 2 and "|cffffd100" or GRAY))) .. G.Names.CONF_LABEL[r.conf] .. "|r" end, sort = function(r) return r.conf end },
-    { title = "Sold/day", width = 56, align = "RIGHT", text = function(r) return (G.Prices:SalesCell(r.key, r.qty)) end, sort = function(r) return r.sold end },
+    { title = "Sold/day", width = 56, align = "RIGHT", text = function(r)
+        if not r.sold then return (r.miss.nosales and RED or GRAY) .. "?|r" end
+        return (G.Prices:SalesCell(r.key, r.listed)) end, sort = function(r) return r.sold end },
   }, function(r)
     if IsShiftKeyDown() then
       G.Buyer:Start(r.key, { maxUnit = math.floor(math.max(r.maxBuy, r.cheapest)) + 1, qty = 1, reason = "names", deal = r.deal })
@@ -1083,9 +1087,16 @@ UI.builders.names = function(page)
       tt:AddDoubleLine("\"" .. r.name .. "\" is worth", ("x%.1f"):format(e.mult), 1, 1, 1, 1, 1, 1)
       tt:AddLine(GRAY .. ("Learned from %d other pieces%s, and this piece under %d other names.|r"):format(e.pieces, e.mixed and " (other kinds of gear)" or "", e.others), 1, 1, 1, true)
     end
-    if e.own then tt:AddDoubleLine("This exact item, " .. e.days .. " days", G.Money(e.own), 1, 1, 1, 1, 1, 1) end
+    if e.own then tt:AddDoubleLine(("This exact item, %d days (%d agree)"):format(e.days, e.agree), G.Money(e.own), 1, 1, 1, 1, 1, 1) end
     tt:AddDoubleLine("Estimated value", G.Money(e.price), 1, 1, 1, 1, 1, 1)
     if r.nextListing and r.resale < e.price then tt:AddDoubleLine("Next one listed", G.Money(r.nextListing), 1, 1, 1, 1, 1, 1) end
+    tt:AddDoubleLine("Copies listed", r.listed, 1, 1, 1, 1, 1, 1)
+    local _, hours = G.Names.SoldPerDay(r.key)
+    if r.sold then
+      G.Prices:SalesLines(r.key, r.listed, function(a, b) tt:AddDoubleLine(a, b, 1, 1, 1, 1, 1, 1) end)
+    else
+      tt:AddLine(GRAY .. ("Sales speed not known yet: needs 2 hours between scans without a /reload, has %d min.|r"):format(math.floor(hours * 60)), 1, 1, 1, true)
+    end
     tt:AddDoubleLine("You'd get, after the AH cut", G.Money(r.net), 1, 1, 1, 1, 1, 1)
     local gold = GetMoney()
     if gold > 0 then
@@ -1099,6 +1110,7 @@ UI.builders.names = function(page)
       tt:AddLine(GRAY .. "You get the deposit back if it sells and lose it if it doesn't.|r", 1, 1, 1, true)
     end
     if not r.deposit then tt:AddLine(GRAY .. "Deposit unknown: open the auction house with a piece of unbound gear in your bags.|r", 1, 1, 1, true) end
+    tt:AddLine(GRAY .. "Price data says how well the price is known, not whether it will sell. High needs 3 or more past days of this exact item at about the same price.|r", 1, 1, 1, true)
     tt:AddLine(GRAY .. "An estimate from asking prices, not a promise. Click for the chart and listings. Shift+click to buy one.|r", 1, 1, 1, true)
   end)
   list:SetPoint("TOPLEFT", 0, -74)
@@ -1118,7 +1130,7 @@ UI.builders.names = function(page)
     local shown = 0
     for _, r in ipairs(rows) do if not r.near then shown = shown + 1 end end
     local parts = {}
-    for _, h in ipairs({ { hidden.unknown, "not enough data" }, { hidden.conf, "not sure enough" }, { hidden.profit, "under min profit" }, { hidden.price, "over price limit" } }) do
+    for _, h in ipairs({ { hidden.unknown, "not enough data" }, { hidden.conf, "too little price data" }, { hidden.rival, "undercut by another copy" }, { hidden.nosales, "no sales data" }, { hidden.slowsales, "slow sellers" }, { hidden.profit, "under min profit" }, { hidden.price, "over price limit" } }) do
       if h[1] > 0 then parts[#parts + 1] = h[1] .. " " .. h[2] end
     end
     summary:SetText(("%d underpriced names."):format(shown) .. (#parts > 0 and (GRAY .. "   Missed: " .. table.concat(parts, ", ") .. "|r") or ""))
@@ -1128,7 +1140,9 @@ UI.builders.names = function(page)
     local text
     if M.names == 0 then text = "Gilded hasn't seen enough named gear yet. Open the auction house and let a scan finish; it learns more with every scan."
     elseif hidden.unknown > 0 and hidden.conf == 0 and hidden.profit == 0 then text = "Still learning what these names are worth. Scan again on other days."
-    else text = "No named gear is listed far enough under its value right now. Tick \"Show near misses\", or set Sure to \"any\" (riskier)." end
+    elseif F.minConf == 3 and hidden.conf > 0 then text = "High price data needs 3 or more past days of the same item at about the same price. Keep scanning daily, or set Price data to \"medium+\" (riskier)."
+    elseif hidden.nosales > 0 then text = "Sales speed isn't known yet for this gear. It comes from scans at least 2 hours apart in total, without a /reload between them. Set Sold/day to \"any\" to see these (riskier)."
+    else text = "No named gear is listed far enough under its value right now. Tick \"Show near misses\", or set Price data to \"any\" (riskier)." end
     tip:SetText(GRAY .. text .. "|r")
     tip:Show()
   end

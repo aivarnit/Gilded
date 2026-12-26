@@ -1271,6 +1271,97 @@ do
     check("Shift+click passes the deal on", opts and opts.deal and opts.deal.resale == 89999)
   end
 
+  -- price data: High needs several past days of this exact item that agree
+  do
+    local today = G.Day()
+    local function days(...)
+      G.db.history[wand] = {}
+      for i, p in ipairs({ ... }) do G.db.history[wand][today - i] = { p, p } end
+      G:Fire("PRICES_UPDATED")
+      return N:Estimate(wand)
+    end
+    local e = days()
+    local model = e.price
+    check("lots of gear but no past days: not High", e.conf == 2, e.conf)
+    check("two days aren't enough", days(model, model).conf == 2)
+    e = days(model, model * 1.1, model * 0.9)
+    check("three days that agree: High", e.conf == 3 and e.agree == 3 and e.days == 3, e.conf)
+    e = days(model, model * 3, model * 0.3, model * 1.8)
+    check("days that disagree: not High", e.conf == 2 and e.agree < 3, e.agree)
+    check("days far from the name's value: not High", days(model * 3, model * 3, model * 3).conf == 2)
+    G.db.history[wand] = nil
+    G:Fire("PRICES_UPDATED")
+
+    -- another bargain is competition: you'd have to sell under it
+    local extra = { name = "Relic 30010", count = 1, id = 30010, link = link(30010, names[1]), buyout = 27500 }
+    table.insert(MOCK.replicate, extra)
+    scan()
+    local _, h = N:Deals()
+    check("a second bargain hides the deal and says why", row(wand) == nil and h.rival >= 1, h.rival)
+    extra.buyout = 27000
+    scan()
+    check("so does one at the same price", row(wand) == nil)
+    extra.buyout = 60000
+    scan()
+    r = row(wand)
+    check("resale is under the cheapest other copy", r and r.resale == 59999 and r.listed == 3, r and r.resale)
+    table.remove(MOCK.replicate)
+    scan()
+
+    -- Sold/day: unknown until scans cover two hours
+    local function sales(...) G.db.sales[wand] = { ... } end
+    F.minSales = 1
+    sales()
+    _, h = N:Deals()
+    check("unknown speed hidden by the filter", row(wand) == nil and h.nosales >= 1)
+    sales({ MOCK.now, 1, 900 })
+    check("one gone in 15 minutes isn't 96 a day", row(wand) == nil and N.SoldPerDay(wand) == nil)
+    sales({ MOCK.now, 0, 4 * 3600 }, { MOCK.now, 0, 4 * 3600 })
+    _, h = N:Deals()
+    check("slow seller hidden", row(wand) == nil and h.slowsales >= 1)
+    F.near = true
+    check("near miss for slow sales", row(wand) and row(wand).miss.slowsales == true)
+    F.near = false
+    sales({ MOCK.now, 1, 4 * 3600 })
+    check("fast enough seller shown", row(wand) and math.abs(row(wand).sold - 6) < 0.01)
+    F.minSales = 0
+    sales()
+    check("any: unknown speed still shown", row(wand) and row(wand).sold == nil)
+
+    -- copies you bought yourself aren't sales
+    local prev = { [wand] = { { 27000, 1 }, { 90000, 1 } } }
+    G.Scanner.EstimateSales(prev, { [wand] = { { 90000, 1 } } }, 7200, MOCK.now, { [wand] = 1 })
+    check("your own purchase isn't a sale", G.db.sales[wand][1][2] == 0)
+    sales()
+    G.Scanner.EstimateSales(prev, { [wand] = {} }, 7200, MOCK.now, { [wand] = 1 })
+    check("someone else's is", G.db.sales[wand][1][2] == 1)
+    G.db.sales[wand] = nil
+    G.Scanner.bought = {}
+    G.Buyer.sent[77] = { itemID = wand, qty = 1, cost = 27000 }
+    MOCK.fire("AUCTION_HOUSE_PURCHASE_COMPLETED", 77)
+    check("purchases are remembered until the next scan", G.Scanner.bought[wand] == 1)
+    G.db.paid[wand] = nil
+    scan()
+    check("and then forgotten", next(G.Scanner.bought) == nil)
+
+    -- the row and its tooltip draw with and without sales data
+    G.UI:Show("names")
+    local cols = {}
+    for _, c in ipairs(page.list.columns) do cols[c.title] = c end
+    check("column says Price data", cols["Price data"] ~= nil and cols["Sure"] == nil)
+    check("unknown speed shows ?", cols["Sold/day"].text(row(wand)):find("?", 1, true) ~= nil)
+    for _, known in ipairs({ false, true }) do
+      if known then sales({ MOCK.now, 1, 4 * 3600 }) end
+      page:Refresh()
+      local ok, err
+      for _, rb in ipairs(page.list.rows) do
+        if rb.data and rb.data.key == wand then ok, err = pcall(rb:GetScript("OnEnter"), rb) end
+      end
+      check("tooltip draws, sales known: " .. tostring(known), ok, err)
+    end
+    G.db.sales[wand] = nil
+  end
+
   -- too little data: no guess
   MOCK.replicate = { { name = "Relic 30001", count = 1, id = 30001, link = link(30001, names[1]), buyout = 100 } }
   scan()

@@ -67,7 +67,11 @@ Named Gear     Random-name gear ("of the Bear", "of Healing") listed for less th
                name is worth. Gilded learns what each name adds from all the gear
                you scan, so it can value a combination that's rarely listed. Shows
                the profit after the AH cut, the 24h deposit (red if you couldn't
-               afford to list it), and how sure it is. Values are
+               afford to list it). "Price data" says how well the price is known,
+               not whether it will sell: High needs 3 or more past days of that exact
+               item at about the same price. The resell price is just under the
+               cheapest other copy, bargains included. Sold/day needs scans covering
+               2 hours or more; the filter hides gear that sells slower. Values are
                estimates from asking prices. Needs in-game scans: the live feed
                doesn't include the names. Click for the chart, Shift+click to buy.
                Before you buy, it looks at what's listed right now and warns you if

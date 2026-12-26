@@ -105,8 +105,9 @@ function S:Process()
     else
       -- sales estimate: compare with the previous scan this session
       if next(self.listings) and self.listingsTime then
-        S.EstimateSales(self.listings, byItem, scanTime - self.listingsTime, scanTime)
+        S.EstimateSales(self.listings, byItem, scanTime - self.listingsTime, scanTime, self.bought)
       end
+      self.bought = {}
       -- keep a copy of every listing for the flip finder (Stats sorts in place, which is fine)
       self.listings = byItem
       self.listingsTime = scanTime
@@ -346,7 +347,9 @@ end
 -- Per item and price, how many units disappeared between two scans. A stack that shrank
 -- at the same price was partly bought. Counts expired auctions too (scans can't tell), so
 -- it's an estimate; the live feed uses auction ids and is exact.
-function S.EstimateSales(prev, cur, dt, now)
+-- bought = { [itemID] = gear you bought yourself since the last scan }: not other people's demand.
+S.bought = {}
+function S.EstimateSales(prev, cur, dt, now, bought)
   if not dt or dt < 300 or dt > 6 * 3600 then return end
   local sales = G.db.sales
   local cutoff = now - 24 * 3600
@@ -359,6 +362,7 @@ function S.EstimateSales(prev, cur, dt, now)
       local gone = q - (after[k] or 0)
       if gone > 0 then sold = sold + gone end
     end
+    sold = math.max(0, sold - (bought and bought[itemID] or 0))
     local list = sales[itemID]
     if not list then list = {}; sales[itemID] = list end
     list[#list + 1] = { now, sold, dt }
