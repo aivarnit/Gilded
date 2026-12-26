@@ -101,7 +101,11 @@ Sell           What you can auction from your bags, with a suggested price and t
 Ledger         Everything you bought and sold: AH sales (after the cut), AH
                purchases, vendor sales and vendor purchases. It shows totals for
                today, 7 days, 30 days and all time, plus profit by item. It has a
-               CSV export. AH sales and buys are read from the mail Blizzard sends
+               CSV export. Click "Transactions" to switch to "Flips": one row for
+               each auction house purchase, with what you paid, deposits lost on
+               listings that expired or were cancelled, the AH cut, what you got and
+               the profit. Hover one for the price that breaks even. Right-click
+               something you kept or used to take it off the list. AH sales and buys are read from the mail Blizzard sends
                you. Open your mailbox and it books them automatically, even if
                another mail addon loots them.
 
@@ -137,7 +141,9 @@ and any errors. Paste that when reporting a problem.
 - Vendor prices for mats sold by NPCs (thread, vials, flux, dyes) are learned
   the first time you open a merchant that sells them. Until then those mats are
   priced from the AH.
-- AH deposits you lose on expired auctions aren't in the ledger.
+- Lost AH deposits are booked when the unsold item is in your mailbox. Gilded notes
+  the deposit when you list something, in any window, so listings made before this
+  version (or on another PC) show "?" instead.
 - Neutral / Blackwater auction house? Set the AH cut to 15% in Settings.
 - WoW: Forever is brand new and its API is still changing. If something looks
   off, /gilded debug prints errors in chat.

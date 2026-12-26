@@ -92,6 +92,10 @@ C_AuctionHouse = {
   StartCommoditiesPurchase = function(id, q) MOCK.calls[#MOCK.calls + 1] = "start:" .. id .. "x" .. q end,
   ConfirmCommoditiesPurchase = function(id, q) MOCK.calls[#MOCK.calls + 1] = "confirm:" .. id .. "x" .. q end,
   CancelCommoditiesPurchase = function() MOCK.calls[#MOCK.calls + 1] = "cancel" end,
+  PostItem = function() return MOCK.needsConfirm or false end,
+  ConfirmPostItem = function() end,
+  PostCommodity = function() return false end,
+  ConfirmPostCommodity = function() end,
   PlaceBid = function(aid, amt) MOCK.calls[#MOCK.calls + 1] = "bid:" .. aid .. "@" .. amt end,
 }
 
@@ -105,8 +109,16 @@ function BuyMerchantItem(i, q) MOCK.calls[#MOCK.calls + 1] = "vbuy:" .. MOCK.mer
 -- mail: MOCK.inbox = { {invoice={...}, daysLeft=, item={id,count}} }
 function GetInboxNumItems() return #MOCK.inbox end
 function GetInboxInvoiceInfo(i) local m = MOCK.inbox[i]; if m and m.invoice then return unpack(m.invoice) end end
-function GetInboxHeaderInfo(i) local m = MOCK.inbox[i]; return nil, nil, "Auction House", "subj", 0, 0, m.daysLeft end
-function GetInboxItem(i) local m = MOCK.inbox[i]; if m.item then return "n", m.item[1], "t", m.item[2] end end
+function GetInboxHeaderInfo(i) local m = MOCK.inbox[i]; return nil, nil, "Auction House", m.subject or "subj", m.money or 0, 0, m.daysLeft, 1, false, false, false, m.canReply or false end
+AUCTION_EXPIRED_MAIL_SUBJECT = "Auction expired: %s"
+AUCTION_REMOVED_MAIL_SUBJECT = "Auction canceled: %s"
+function GetInboxItem(i, n) local m = MOCK.inbox[i]; if m.item and (n or 1) == 1 then return "n", m.item[1], "t", m.item[2] end end
+function GetInboxItemLink(i, n)
+  local m = MOCK.inbox[i]
+  if not m.item or m.unloaded then return end
+  local it = MOCK.items[m.item[1]]
+  return m.link or "|cffffffff|Hitem:" .. m.item[1] .. "|h[" .. (it and it.name or "?") .. "]|h|r"
+end
 function TakeInboxMoney(i) table.remove(MOCK.inbox, i) end
 function TakeInboxItem(i) end
 function AutoLootMailItem(i) table.remove(MOCK.inbox, i) end
