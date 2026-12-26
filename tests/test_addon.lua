@@ -22,6 +22,9 @@ MOCK.fire("PLAYER_LOGIN")
 MOCK.flush()
 check("db ready", G.db and G.settings and G.settings.ahCut == 0.05)
 
+-- the posting calls as the addon hooked them; later tests put their own in place
+local hookedPost = { item = C_AuctionHouse.PostItem, confirm = C_AuctionHouse.ConfirmPostItem, commodity = C_AuctionHouse.PostCommodity }
+
 -- ---------------------------------------------------------------- items
 MOCK.items = {
   [2589] = { name = "Linen Cloth", sell = 13 },
@@ -134,8 +137,8 @@ MOCK.fire("MERCHANT_CLOSED")
 
 -- ---------------------------------------------------------------- mail ledger
 MOCK.inbox = {
-  { invoice = { "seller", "Linen Shirt", "Bob", 1000, 1000, 50, 50, 0, 0, 1 }, daysLeft = 29.5 },
-  { invoice = { "buyer", "Bolt of Linen Cloth", "Amy", 300, 300, 0, 0, 0, 0, 5 }, daysLeft = 29.9, item = { 2996, 5 } },
+  { invoice = { "seller", "Linen Shirt", "Bob", 1000, 1000, 50, 50, 0, 0, 0, 1 }, daysLeft = 29.5 },
+  { invoice = { "buyer", "Bolt of Linen Cloth", "Amy", 300, 300, 0, 0, 0, 0, 0, 5 }, daysLeft = 29.9, item = { 2996, 5 } },
   { daysLeft = 10 }, -- normal mail
 }
 MOCK.fire("MAIL_INBOX_UPDATE")
@@ -1438,7 +1441,7 @@ do
   -- a mail sent at a fixed moment: what the game reports as days left shrinks as time passes
   local function mail(sentAt, kind, amount)
     local item = kind == "buyer" and { 41000, 20 } or nil
-    return { sentAt = sentAt, invoice = { kind or "seller", "Copper Ore", "Bob", amount or 1000, amount or 1000, 50, 50, 0, 0, 20 }, item = item }
+    return { sentAt = sentAt, invoice = { kind or "seller", "Copper Ore", "Bob", amount or 1000, amount or 1000, 50, 50, 0, 0, 0, 20 }, item = item }
   end
   local function look(...)
     MOCK.inbox = { ... }
@@ -1544,6 +1547,167 @@ do
   check("buy: answer after moving on keeps the new search", paid() == 900 and B.state == "searching" and B.itemID == 2589, B.state)
   B:Cancel()
   G.db.paid = {}
+end
+
+-- ---------------------------------------------------------------- lost deposits and flips
+do
+  local L = G.Ledger
+  local owl = "|cff1eff00|Hitem:42001:0:0:0:0:0:-4:1:60|h[Band of the Owl]|h|r"
+  local bear = "|cff1eff00|Hitem:42001:0:0:0:0:0:-3:1:60|h[Band of the Bear]|h|r"
+  MOCK.items[42001] = { name = "Band", sell = 300, stack = 1, quality = 2 }
+  MOCK.items[42002] = { name = "Silk Cloth", sell = 5 }
+  G.db.nameToID["silk cloth"], G.db.nameToID["band"] = 42002, 42001
+  local silk = "|cffffffff|Hitem:42002|h[Silk Cloth]|h|r"
+  C_Item.GetItemLink = function(loc) return loc.link end
+  C_AuctionHouse.CalculateItemDeposit = function(_, d, q) return ({ 100, 400, 1200 })[d] * q end
+  C_AuctionHouse.CalculateCommodityDeposit = function(_, d, q) return d * q end
+  local HOUR = 3600
+  local function look(...)
+    MOCK.inbox = { ... }
+    for _, m in ipairs(MOCK.inbox) do m.daysLeft = 30 - (MOCK.now - m.at) / 86400 end
+    MOCK.fire("MAIL_INBOX_UPDATE")
+  end
+  local function bought(link, id, n, price, name) return { at = MOCK.now, item = { id, n }, link = link, invoice = { "buyer", name, "Amy", price, price, 0, 0, 0, 0, 0, n } } end
+  local function sold(name, n, gross, deposit) return { at = MOCK.now, invoice = { "seller", name, "Bob", gross, gross, deposit, gross * 0.05, 0, 0, 0, n } } end
+  local function back(why, link, id, n, money) return { at = MOCK.now, item = { id, n }, link = link, money = money, subject = "Auction " .. why .. ": " .. link:match("%[(.-)%]") } end
+  local function post(link, dur, price) hookedPost.item({ link = link }, dur, 1, nil, price); MOCK.fire("AUCTION_HOUSE_AUCTION_CREATED", 1) end
+  local function reset() G.db.ledger, G.db.ledgerSeen, G.db.posts = {}, {}, {}; look() end
+  local function flip(name) for _, r in ipairs(L:Flips()) do if r.name == name then return r end end end
+  local function lost() local n, sum = 0, 0; for _, e in ipairs(G.db.ledger) do if e.kind == "ahdeposit" then n, sum = n + 1, sum + e.amount end end return n, sum end
+
+  -- bought, expired, cancelled, sold on the third try
+  reset()
+  look(bought(bear, 42001, 1, 5000, "Band"))
+  check("flip: bought gear keeps its full name", G.db.ledger[1].name == "Band of the Bear" and G.Suffix(G.db.ledger[1].item) ~= 0, G.db.ledger[1].name)
+  check("flip: not sold yet", L.FlipStatus(flip("Band of the Bear")) == "Not sold yet")
+  post(bear, 3, 9000)
+  check("deposit noted when listing", #G.db.posts == 1 and G.db.posts[1].deposit == 1200)
+  local r = flip("Band of the Bear")
+  check("flip: listed", L.FlipStatus(r) == "Listed" and r.risk == 1200)
+  MOCK.now = MOCK.now + 25 * HOUR
+  check("flip: ended, look in the mail", L.FlipStatus(flip("Band of the Bear")) == "Check mail")
+  look(back("expired", bear, 42001, 1))
+  local n, sum = lost()
+  check("expired: deposit booked as lost", n == 1 and sum == 1200 and #G.db.posts == 0, sum)
+  MOCK.fire("MAIL_INBOX_UPDATE"); AutoLootMailItem(1); MOCK.fire("MAIL_INBOX_UPDATE")
+  check("expired: booked once", lost() == 1)
+  check("flip: didn't sell", L.FlipStatus(flip("Band of the Bear")) == "Didn't sell" and flip("Band of the Bear").profit == -1200)
+  check("flip: break-even covers lost deposits", L.BreakEven(flip("Band of the Bear")) == math.ceil(6200 / 0.95), L.BreakEven(flip("Band of the Bear")))
+  post(bear, 2, 8500)
+  MOCK.now = MOCK.now + HOUR
+  look(back("canceled", bear, 42001, 1))
+  n, sum = lost()
+  check("cancelled: deposit booked as lost", n == 2 and sum == 1600, sum)
+  post(bear, 3, 8000)
+  MOCK.now = MOCK.now + 5 * HOUR
+  look(sold("Band", 1, 8000, 1200)) -- the invoice may leave out the "of the ..." part
+  r = flip("Band of the Bear")
+  check("flip: sold, all costs in", r.left == 0 and r.paid == 5000 and r.lost == 1600 and r.tries == 2 and r.cut == 400 and r.got == 7600 and r.profit == 1000, r.profit)
+  check("sale takes the listing's full name", G.db.ledger[#G.db.ledger].name == "Band of the Bear")
+  local inc, spent = L:Totals()
+  check("totals count lost deposits", inc == 7600 and spent == 6600, spent)
+  check("profit by item counts them too", #L:ByItem() == 1 and L:ByItem()[1].profit == 1000)
+  check("csv: lost deposit", L:CSV():find('Lost deposit,"Band of the Bear",1,-1200,"expired"', 1, true) ~= nil, L:CSV())
+  check("csv: flips", L:FlipsCSV():find(',5000,1600,2,400,7600,1000,Sold,', 1, true) ~= nil, L:FlipsCSV())
+
+  -- two names of one item, sold under the plain name: the price tells them apart
+  reset()
+  look(bought(bear, 42001, 1, 1000, "Band"), bought(owl, 42001, 1, 2000, "Band"))
+  post(bear, 3, 5000); post(owl, 3, 7000)
+  look(sold("Band", 1, 7000, 1200))
+  check("sale matched by price", flip("Band of the Owl").left == 0 and flip("Band of the Bear").left == 1)
+  reset()
+  look(bought(bear, 42001, 1, 1000, "Band"), bought(owl, 42001, 1, 2000, "Band"))
+  look(sold("Band", 1, 7000, 1200))
+  check("can't tell which: no guess", flip("Band of the Owl").left == 1 and flip("Band of the Bear").left == 1)
+
+  -- goods sold in parts, across two purchases
+  reset()
+  look(bought(silk, 42002, 10, 1000, "Silk Cloth"))
+  MOCK.now = MOCK.now + 600
+  look(bought(silk, 42002, 20, 4000, "Silk Cloth"))
+  hookedPost.commodity({ link = silk }, 3, 30, 300); MOCK.fire("AUCTION_HOUSE_AUCTION_CREATED", 2)
+  MOCK.now = MOCK.now + HOUR
+  look(sold("Silk Cloth", 15, 4500, 45))
+  local fl = L:Flips()
+  check("sold stack counts every unit", G.db.ledger[#G.db.ledger].qty == 15, G.db.ledger[#G.db.ledger].qty)
+  check("oldest purchase sells first", fl[1].left == 0 and fl[2].left == 15 and fl[1].got == 2850 and fl[2].got == 1425)
+  check("part sold: profit on that part", fl[2].profit == 1425 - 1000 and L.FlipStatus(fl[2]) == "Listed", fl[2].profit)
+  MOCK.now = MOCK.now + 24 * HOUR
+  look(back("expired", silk, 42002, 15))
+  check("only the unsold part's deposit is lost", select(2, lost()) == 45 and L:Flips()[2].lost == 45, select(2, lost()))
+
+  -- listed without Gilded: say so instead of guessing
+  reset()
+  look(bought(bear, 42001, 1, 5000, "Band"))
+  look(back("expired", bear, 42001, 1))
+  r = flip("Band of the Bear")
+  check("unknown deposit is marked", r.unknown and r.lost == 0 and r.tries == 1)
+  -- the game gives the deposit back: nothing lost
+  post(bear, 3, 9000); MOCK.now = MOCK.now + 25 * HOUR
+  look(back("expired", bear, 42001, 1, 1200))
+  check("returned deposit isn't lost", lost() == 1 and #G.db.posts == 0)
+  -- another player's mail with that subject
+  local fake = back("expired", bear, 42001, 1); fake.canReply = true; fake.at = MOCK.now - 4000
+  look(fake)
+  check("player mail ignored", lost() == 1)
+  -- the attachment's name loads late; taking it books it anyway
+  post(bear, 3, 9000); MOCK.now = MOCK.now + 25 * HOUR
+  local slow = back("expired", bear, 42001, 1); slow.unloaded = true
+  look(slow)
+  check("waits for the item's name", lost() == 1)
+  slow.unloaded = nil; MOCK.fire("MAIL_INBOX_UPDATE")
+  check("booked once it has loaded", lost() == 2 and select(2, lost()) == 1200)
+  -- refused or never answered posts don't count
+  hookedPost.item({ link = bear }, 3, 1, nil, 9000); MOCK.fire("AUCTION_HOUSE_SHOW_ERROR", 1)
+  MOCK.fire("AUCTION_HOUSE_AUCTION_CREATED", 3)
+  check("refused listing not noted", #G.db.posts == 0)
+  hookedPost.item({ link = bear }, 3, 1, nil, 9000); hookedPost.confirm({ link = bear }, 3, 1, nil, 9000); MOCK.fire("AUCTION_HOUSE_AUCTION_CREATED", 4)
+  check("confirmed listing noted once", #G.db.posts == 1)
+
+  -- a sale booked by 1.12 is still in the mailbox after updating: don't book it again
+  reset()
+  MOCK.now = MOCK.now + 9 * HOUR
+  G.db.ledgerSeen["ahsale|Silk Cloth|Bob|950|1"] = { MOCK.now }
+  look(sold("Silk Cloth", 15, 1000, 0))
+  check("no double booking after the update", #G.db.ledger == 0)
+
+  -- the page
+  reset()
+  look(bought(bear, 42001, 1, 5000, "Band"), back("expired", bear, 42001, 1))
+  table.insert(G.db.ledger, { t = MOCK.now, kind = "ahbuy", item = 42001, name = "Band of the Owl", qty = 1, amount = 10, char = "Tester-Forever" })
+  G.UI:Show("ledger")
+  local page, view, filter, flips = G.UI.pages.ledger, nil, nil, nil
+  for _, c in ipairs({ page:GetChildren() }) do
+    if c._text == "Transactions" then view = c elseif c._text == "All sources" then filter = c end
+    if c.columns and c.columns[9] then flips = c end
+  end
+  local tx = page.errText
+  for _, c in ipairs({ page:GetChildren() }) do
+    if c.columns and c.columns[2].title == "Type" then
+      for _, e in ipairs(c.data) do if e.name == "Band of the Owl" then tx = c.columns[3].text(e) end end
+    end
+  end
+  check("ledger shows the full gear name for older entries", type(tx) == "string" and tx:find("Band of the Owl") ~= nil, tx)
+  view:Click()
+  check("flips view", flips._shown and view._text == "Flips" and filter._text == "All flips" and #flips.data == 2, #flips.data)
+  for _, row in ipairs(flips.rows) do
+    if row.data then
+      row._scripts.OnEnter(row)
+      for _, c in ipairs(row.cells) do check("flip cell filled", c._text ~= nil and c._text ~= "") end
+    end
+  end
+  local first = flips.rows[1]
+  local buy = first.data.buy
+  first:Click("RightButton")
+  check("kept item leaves the flips", buy.kept and #flips.data == 1)
+  filter:Click("RightButton")
+  check("kept filter", filter._text == "Kept" and #flips.data == 1)
+  flips.rows[1]:Click("RightButton")
+  check("and can come back", buy.kept == nil and #flips.data == 0)
+  view:Click(); view:Click()
+  check("ledger page fine in every view", view._text == "Transactions" and filter._text == "All sources" and not (page.errText and page.errText._shown), page.errText and page.errText:GetText())
+  reset()
 end
 
 print(("%d passed, %d failed"):format(passed, failed))

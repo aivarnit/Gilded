@@ -13,6 +13,7 @@ local DEFAULTS = {
   nameToID = {},     -- [lowercase item name] = itemID (used to resolve sale mails)
   recipes = {},      -- [key] = { name, prof, out, outQty, reagents = { [itemID] = qty }, chars = { [charKey] = true } }
   ledger = {},       -- array of { t, kind, item, name, qty, amount, char, src }
+  posts = {},        -- your auctions not sold or returned yet, with their deposits (see Ledger.lua)
   shopping = {},     -- [itemID] = qty wanted
   sales = {},        -- [itemID] = { {t, sold, seconds}, ... } estimated from your scans (24h)
   lastScan = 0,

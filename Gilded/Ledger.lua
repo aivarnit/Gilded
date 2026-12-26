@@ -1,23 +1,132 @@
 -- Gilded: ledger of everything bought and sold (auction house mail invoices + merchant).
--- kinds: ahsale, ahbuy, vsale, vbuy
+-- kinds: ahsale, ahbuy, vsale, vbuy, ahdeposit (a deposit lost on a listing that didn't sell)
 local _, G = ...
 G = G or _G.Gilded
 local L = {}
 G.Ledger = L
 
-L.KIND_LABEL = { ahsale = "AH sale", ahbuy = "AH buy", vsale = "Vendor sale", vbuy = "Vendor buy" }
+L.KIND_LABEL = { ahsale = "AH sale", ahbuy = "AH buy", vsale = "Vendor sale", vbuy = "Vendor buy", ahdeposit = "Lost deposit" }
 L.INCOME = { ahsale = true, vsale = true }
 
-function L:Add(kind, item, qty, amount, src, when, name)
+-- extra: more fields for the entry, e.g. { cut = the auction house's share }
+function L:Add(kind, item, qty, amount, src, when, name, extra)
   local itemID = type(item) == "number" and item or nil
   local e = {
     t = when or time(), kind = kind, item = itemID,
     name = name or (itemID and select(2, G.ItemName(itemID))) or (type(item) == "string" and item) or nil,
     qty = qty or 1, amount = math.floor((amount or 0) + 0.5), char = G.CharKey(), src = src,
   }
+  for k, v in pairs(extra or {}) do e[k] = v end
   table.insert(G.db.ledger, e)
   G:Fire("LEDGER_UPDATED")
   return e
+end
+
+-- ---------------------------------------------------------------- listings and their deposits
+-- The game takes the deposit when you list something and only gives it back if it sells. The mail
+-- for an unsold listing doesn't say what the deposit was, so every listing is noted when it's made.
+-- G.db.posts = { { t, key, name, qty, left = not sold or returned yet, deposit, price = each, ends, char } }
+local HOURS = { 2, 8, 24 }
+local posting -- sent to the auction house, no answer yet
+
+local function linkName(link)
+  local name = link and link:match("|h%[(.-)%]|h")
+  if name and name ~= "" then return name end
+end
+
+local function notePost(loc, duration, qty, price, commodity)
+  local link = C_Item.GetItemLink(loc)
+  local key = G.KeyFromLink(link)
+  posting = nil
+  if not key then return end
+  local AH, ok, deposit = C_AuctionHouse, nil, nil
+  if commodity then ok, deposit = pcall(AH.CalculateCommodityDeposit, G.BaseID(key), duration, qty)
+  else ok, deposit = pcall(AH.CalculateItemDeposit, loc, duration, qty) end
+  posting = { t = time(), key = key, name = linkName(link) or select(2, G.ItemName(key)), qty = qty, left = qty,
+              deposit = ok and deposit or nil, price = price, ends = time() + (HOURS[duration] or 24) * 3600, char = G.CharKey() }
+end
+-- Hooks, so listings made in Blizzard's window or another addon count too.
+if hooksecurefunc and C_AuctionHouse then
+  for _, f in ipairs({ "PostItem", "ConfirmPostItem" }) do
+    if C_AuctionHouse[f] then
+      hooksecurefunc(C_AuctionHouse, f, function(loc, duration, qty, bid, buyout) pcall(notePost, loc, duration, qty, buyout or bid) end)
+    end
+  end
+  for _, f in ipairs({ "PostCommodity", "ConfirmPostCommodity" }) do
+    if C_AuctionHouse[f] then
+      hooksecurefunc(C_AuctionHouse, f, function(loc, duration, qty, unit) pcall(notePost, loc, duration, qty, unit, true) end)
+    end
+  end
+end
+G:On("AUCTION_HOUSE_AUCTION_CREATED", function()
+  local p = posting
+  posting = nil
+  if not p or time() - p.t > 10 then return end
+  table.insert(G.db.posts, p)
+  G:Fire("LEDGER_UPDATED")
+end)
+local function refused() posting = nil end
+G:On("AUCTION_HOUSE_SHOW_ERROR", refused)
+G:On("AUCTION_HOUSE_POST_ERROR", refused)
+
+-- Two names of the same item, where one may lack its "of the ..." part.
+local function sameItem(a, b)
+  a, b = a:lower(), b:lower()
+  return a == b or a:sub(1, #b + 1) == b .. " " or b:sub(1, #a + 1) == a .. " "
+end
+
+-- The listing a mail is about, or nil if Gilded didn't see it being made.
+local function findPost(m)
+  local best, bestScore
+  -- for a mail that left out the "of the ..." part: the names it could mean, and those the price fits
+  local maybe, fits = {}, {}
+  for _, p in ipairs(G.db.posts) do
+    if p.char == G.CharKey() and p.left > 0 and p.t <= m.sent + 300 and p.name and m.name then
+      local exact = p.name:lower() == m.name:lower()
+      local priced = m.gross and p.price and math.abs(p.price * m.count - m.gross) < 1
+      if exact or (type(m.item) == "number" and G.BaseID(p.key) == G.BaseID(m.item) and sameItem(p.name, m.name)) then
+        local score = 0 -- lower is better
+        if not exact then
+          score = 1e9
+          maybe[p.name] = true
+          if priced then fits[p.name] = true end
+        end
+        if m.kind == "ahsale" then
+          if not priced then score = score + 2e8 end
+          if m.deposit and p.deposit and math.abs(p.deposit * m.count / p.qty - m.deposit) >= 1 then score = score + 1e8 end
+          score = score + (p.t - m.sent) / 1e3 -- then the oldest
+        else
+          if p.left ~= m.count then score = score + 2e8 end
+          if m.src == "expired" then score = score + math.abs(p.ends - m.sent)
+          else score = score + (p.ends < m.sent and 1e8 or 0) + (p.t - m.sent) / 1e3 end
+        end
+        if not best or score < bestScore then best, bestScore = p, score end
+      end
+    end
+  end
+  if best and best.name:lower() ~= m.name:lower() then
+    local names = next(fits) and fits or maybe
+    if next(names, (next(names))) then return nil end -- several could be meant: don't guess
+  end
+  return best
+end
+
+-- Take what sold or came back off the noted listings. Returns the deposit that belonged to it,
+-- or nil if any of it is unknown.
+local function closePosts(m)
+  local need, deposit = m.count, 0
+  while need > 0 do
+    local p = findPost(m)
+    if not p then return nil end
+    if m.name:lower() ~= p.name:lower() or G.Suffix(p.key) ~= 0 then m.name, m.item = p.name, p.key end
+    local n = math.min(need, p.left)
+    deposit = deposit and p.deposit and deposit + p.deposit * n / p.qty
+    p.left, need = p.left - n, need - n
+    if p.left <= 0 then
+      for i, q in ipairs(G.db.posts) do if q == p then table.remove(G.db.posts, i) break end end
+    end
+  end
+  return deposit or nil
 end
 
 -- ---------------------------------------------------------------- mail invoices
@@ -37,25 +146,81 @@ local function sentTime(daysLeft)
   return math.floor(time() - (30 - daysLeft) * 86400)
 end
 
+-- "Auction expired: %s" in the game's language -> a pattern that finds the item's name
+local function subjectPattern(text)
+  if type(text) ~= "string" or not text:find("%%s") then return end
+  return "^" .. text:gsub("([%^%$%(%)%.%[%]%*%+%-%?])", "%%%1"):gsub("%%s", "(.+)", 1) .. "$"
+end
+local UNSOLD = { expired = subjectPattern(AUCTION_EXPIRED_MAIL_SUBJECT), cancelled = subjectPattern(AUCTION_REMOVED_MAIL_SUBJECT) }
+
+-- The attached item: key, how many, full name; wait = the game hasn't loaded its name yet.
+local function attachment(index)
+  if not GetInboxItem then return end
+  local _, id, _, first = GetInboxItem(index, 1)
+  if not id then return end
+  local count = 0
+  for i = 1, ATTACHMENTS_MAX_RECEIVE or 16 do
+    local _, other, _, n = GetInboxItem(index, i)
+    if other == id then count = count + math.max(n or 1, 1) end
+  end
+  local link = GetInboxItemLink and GetInboxItemLink(index, 1)
+  local name = linkName(link)
+  return name and G.KeyFromLink(link) or id, count, name, GetInboxItemLink ~= nil and not name, first
+end
+
+-- A listing that came back: no invoice, just the item (and the deposit, should the game return it).
+local function readUnsold(index)
+  local _, _, _, subject, money, _, daysLeft, _, _, _, _, canReply = GetInboxHeaderInfo(index)
+  if not subject or canReply then return end -- players' mail can be answered, the auction house's can't
+  for why, pattern in pairs(UNSOLD) do
+    if subject:match(pattern) then
+      local key, count, name, wait = attachment(index)
+      if not key then return end
+      return { kind = "ahdeposit", src = why, item = key, count = count, name = name or select(2, G.ItemName(key)), wait = wait,
+               refund = money or 0, sent = sentTime(daysLeft), fp = fingerprint("ah" .. why, subject) }
+    end
+  end
+end
+
 local function readInvoice(index)
-  local invoiceType, itemName, player, bid, buyout, deposit, consignment, _, _, count = GetInboxInvoiceInfo(index)
+  local invoiceType, itemName, player, bid, buyout, deposit, consignment, _, _, etaMin, count = GetInboxInvoiceInfo(index)
+  if not invoiceType then return readUnsold(index) end
   if invoiceType ~= "seller" and invoiceType ~= "buyer" then return end
   local _, _, _, _, _, _, daysLeft = GetInboxHeaderInfo(index)
   local price = (bid and bid > 0) and bid or buyout or 0
   local m = { name = itemName, sent = sentTime(daysLeft), count = (count and count > 0) and count or 1 }
+  -- 1.12 took the minutes for the count; its marks are still in use, so fingerprints keep doing that
+  local printCount = (etaMin and etaMin > 0) and etaMin or 1
   if invoiceType == "seller" then
     m.kind, m.amount = "ahsale", price - (consignment or 0) -- what you actually earned (deposit is just returned)
+    m.gross, m.cut, m.deposit = price, consignment or 0, deposit
   else
     m.kind, m.amount = "ahbuy", price
-    if GetInboxItem then
-      local _, id, _, n = GetInboxItem(index, 1)
-      m.item = id
-      if n and n > 0 then m.count = n end
+    local key, n, name, wait, first = attachment(index)
+    if key then
+      m.item, m.count, m.name, m.wait = key, n, name or itemName, wait
+      if first and first > 0 then printCount = first end
     end
   end
   m.item = m.item or G.IDFromName(itemName) or itemName
-  m.fp = fingerprint(m.kind, itemName, player, m.amount, m.count)
+  m.fp = fingerprint(m.kind, itemName, player, m.amount, printCount)
   return m
+end
+
+local function book(m)
+  if m.kind == "ahsale" then
+    closePosts(m)
+    L:Add(m.kind, m.item, m.count, m.amount, "mail", m.sent, m.name, { cut = m.cut })
+  elseif m.kind == "ahdeposit" then
+    local deposit = closePosts(m)
+    local lost = deposit and math.max(deposit - m.refund, 0)
+    if m.refund > 0 and not deposit then lost = 0 end
+    if lost ~= 0 then
+      L:Add(m.kind, m.item, m.count, lost or 0, m.src, m.sent, m.name, { unknown = lost == nil or nil })
+    end
+  else
+    L:Add(m.kind, m.item, m.count, m.amount, "mail", m.sent, m.name)
+  end
 end
 
 -- present[fp][i] = true: the mail behind mark i was in the inbox at the last look. Once a mail is
@@ -83,13 +248,15 @@ local function pair(mails, marks, was)
   return used
 end
 
-function L:ScanInbox()
+-- taking = something is about to leave the mailbox: book everything now, even without its full name
+function L:ScanInbox(taking)
   if not GetInboxNumItems or not GetInboxInvoiceInfo then return end
   local shown, total = GetInboxNumItems()
   local all, byPrint = {}, {}
   for i = 1, shown or 0 do
     local ok, m = pcall(readInvoice, i)
     if ok and m then
+      if taking then m.wait = nil end
       all[#all + 1] = m
       byPrint[m.fp] = byPrint[m.fp] or {}
       table.insert(byPrint[m.fp], m)
@@ -101,7 +268,7 @@ function L:ScanInbox()
     seen[fp] = seen[fp] or {}
     now[fp] = pair(mails, seen[fp], present[fp] or {})
     for _, m in ipairs(mails) do
-      if not m.mark then
+      if not m.mark and not m.wait then
         table.insert(seen[fp], m.sent)
         now[fp][#seen[fp]] = true
       end
@@ -115,8 +282,9 @@ function L:ScanInbox()
     end
   end
   present = now
+  table.sort(all, function(a, b) return a.sent < b.sent end)
   for _, m in ipairs(all) do
-    if not m.mark then self:Add(m.kind, m.item, m.count, m.amount, "mail", m.sent, m.name) end
+    if not m.mark and not m.wait then book(m) end
   end
 end
 
@@ -127,7 +295,7 @@ local function prehook(fname)
   local orig = _G[fname]
   if type(orig) ~= "function" then return end
   _G[fname] = function(...)
-    pcall(L.ScanInbox, L)
+    pcall(L.ScanInbox, L, true)
     return orig(...)
   end
 end
@@ -140,6 +308,9 @@ G:Listen("DB_READY", function()
     for i = #list, 1, -1 do if list[i] < cutoff then table.remove(list, i) end end
     if #list == 0 then G.db.ledgerSeen[fp] = nil end
   end
+  for i = #G.db.posts, 1, -1 do -- its mail is gone by now too
+    if G.db.posts[i].t < cutoff - 2 * 86400 then table.remove(G.db.posts, i) end
+  end
 end)
 
 -- ---------------------------------------------------------------- reports
@@ -148,7 +319,7 @@ function L:Entries(filter, since, charOnly)
   local out, me = {}, G.CharKey()
   for _, e in ipairs(G.db.ledger) do
     local ok = (not since or e.t >= since) and (not charOnly or e.char == me)
-    if ok and filter == "ah" then ok = e.kind == "ahsale" or e.kind == "ahbuy" end
+    if ok and filter == "ah" then ok = e.kind == "ahsale" or e.kind == "ahbuy" or e.kind == "ahdeposit" end
     if ok and filter == "vendor" then ok = e.kind == "vsale" or e.kind == "vbuy" end
     if ok then out[#out + 1] = e end
   end
@@ -164,29 +335,140 @@ function L:Totals(since, filter, charOnly)
   return income, spent, income - spent
 end
 
--- Per-item profit: what you sold an item for vs what you paid for it.
+-- Per-item profit: what you sold an item for vs what you paid for it and lost in deposits.
+-- Grouped by name, because each "of the ..." version of a piece is its own item.
 function L:ByItem(since)
   local by = {}
   for _, e in ipairs(self:Entries("all", since)) do
-    local key = e.item or e.name or "?"
+    local key = e.name and e.name:lower() or e.item or "?"
     local row = by[key]
-    if not row then row = { item = e.item, name = e.name, sold = 0, soldQty = 0, bought = 0, boughtQty = 0 }; by[key] = row end
-    if L.INCOME[e.kind] then row.sold = row.sold + e.amount; row.soldQty = row.soldQty + e.qty
+    if not row then row = { item = e.item, name = e.name, sold = 0, soldQty = 0, bought = 0, boughtQty = 0, lost = 0 }; by[key] = row end
+    if e.kind == "ahdeposit" then row.lost = row.lost + e.amount; row.unknown = row.unknown or e.unknown
+    elseif L.INCOME[e.kind] then row.sold = row.sold + e.amount; row.soldQty = row.soldQty + e.qty
     else row.bought = row.bought + e.amount; row.boughtQty = row.boughtQty + e.qty end
   end
   local list = {}
-  for _, row in pairs(by) do row.profit = row.sold - row.bought; list[#list + 1] = row end
+  for _, row in pairs(by) do row.profit = row.sold - row.bought - row.lost; list[#list + 1] = row end
   table.sort(list, function(a, b) return a.profit > b.profit end)
   return list
 end
 
--- CSV export text (for a spreadsheet)
+-- ---------------------------------------------------------------- flips
+-- One row per auction house purchase, with everything that happened to it since. Sales and lost
+-- deposits go to the oldest purchase of that item that still has some left.
+-- { buy = ledger entry, t, item, name, qty, left, paid, got = after the cut, cut, lost, tries = listings
+--   that didn't sell, unknown = some deposit isn't known, profit = on what sold, minus lost deposits,
+--   done = time the last one sold, kept, listed = how many are listed now, risk = their deposit, mail }
+function L:Flips(charOnly)
+  local list, byName, byBase = {}, {}, {}
+  local order = {}
+  for i, e in ipairs(G.db.ledger) do order[i] = { e, i } end
+  table.sort(order, function(a, b)
+    if a[1].t ~= b[1].t then return a[1].t < b[1].t end
+    local x, y = a[1].kind == "ahbuy", b[1].kind == "ahbuy"
+    if x ~= y then return x end
+    return a[2] < b[2]
+  end)
+  local function open(t, key)
+    local out, l = {}, t[key]
+    for _, r in ipairs(l or {}) do if r.left > 0 then out[#out + 1] = r end end
+    if l then t[key] = out end
+    return out
+  end
+  -- open purchases an entry can belong to
+  local function matches(name, item)
+    local found = name and open(byName, name:lower()) or {}
+    if #found > 0 or not item then return found end
+    local only
+    for _, r in ipairs(open(byBase, G.BaseID(item))) do
+      if not name or not r.name or sameItem(name, r.name) then
+        if only and only ~= r.name then return {} end -- two versions of it: can't tell which
+        only = r.name
+        found[#found + 1] = r
+      end
+    end
+    return found
+  end
+  local function push(t, k, v) if k then t[k] = t[k] or {}; table.insert(t[k], v) end end
+
+  for _, o in ipairs(order) do
+    local e = o[1]
+    local qty = math.max(e.qty or 1, 1)
+    if e.kind == "ahbuy" then
+      local r = { buy = e, t = e.t, item = e.item, name = e.name, qty = qty, left = qty, paid = e.amount, got = 0, cut = 0,
+                  lost = 0, tries = 0, kept = e.kept, char = e.char, listed = 0, risk = 0 }
+      list[#list + 1] = r
+      if not e.kept then push(byName, e.name and e.name:lower(), r); push(byBase, e.item and G.BaseID(e.item), r) end
+    elseif e.kind == "ahsale" or e.kind == "vsale" or e.kind == "ahdeposit" then
+      local need = qty
+      for _, r in ipairs(matches(e.name, e.item)) do
+        local n = math.min(need, r.left)
+        if n <= 0 then break end
+        if e.kind == "ahdeposit" then
+          r.lost, r.tries, r.unknown = r.lost + e.amount * n / qty, r.tries + 1, r.unknown or e.unknown
+        else
+          r.got, r.cut, r.left = r.got + e.amount * n / qty, r.cut + (e.cut or 0) * n / qty, r.left - n
+          if e.kind == "vsale" then r.vendor = true end
+          if r.left == 0 then r.done = e.t end
+        end
+        need = need - n
+      end
+    end
+  end
+  for _, p in ipairs(G.db.posts) do
+    local need = p.left
+    for _, r in ipairs(matches(p.name, p.key)) do
+      local n = math.min(need, r.left - r.listed)
+      if n > 0 then
+        r.listed, need = r.listed + n, need - n
+        r.risk = r.risk + (p.deposit or 0) * n / p.qty
+        if p.ends < time() then r.mail = true end -- sold or came back: the mail knows
+      end
+    end
+  end
+  local out, me = {}, G.CharKey()
+  for _, r in ipairs(list) do
+    r.profit = r.got - r.paid * (r.qty - r.left) / r.qty - r.lost
+    if not charOnly or r.char == me then out[#out + 1] = r end
+  end
+  return out
+end
+
+-- The price each at which what's left of a flip makes back everything spent on it.
+function L.BreakEven(r)
+  if r.left <= 0 then return end
+  return math.max(0, math.ceil((r.paid + r.lost - r.got) / r.left / (1 - (G.settings.ahCut or 0.05))))
+end
+
+function L.FlipStatus(r)
+  if r.kept then return "Kept" end
+  if r.left == 0 then return r.vendor and "Sold (vendor)" or "Sold" end
+  if r.mail then return "Check mail" end
+  if r.listed > 0 then return "Listed" end
+  if r.left < r.qty then return ("%d of %d sold"):format(r.qty - r.left, r.qty) end
+  return r.tries > 0 and "Didn't sell" or "Not sold yet"
+end
+
+-- ---------------------------------------------------------------- CSV export text (for a spreadsheet)
+local function quoted(name, item) return '"' .. (name or tostring(item or "")):gsub('"', "'") .. '"' end
+local function whole(n) return ("%d"):format(math.floor((n or 0) + 0.5)) end
+
 function L:CSV()
-  local lines = { "date,character,type,item,quantity,amount_copper" }
+  local lines = { "date,character,type,item,quantity,amount_copper,note" }
   for _, e in ipairs(self:Entries("all")) do
-    local name = (e.name or tostring(e.item or "")):gsub('"', "'")
     local sign = L.INCOME[e.kind] and 1 or -1
-    lines[#lines + 1] = ('%s,%s,%s,"%s",%d,%d'):format(date("%Y-%m-%d %H:%M", e.t), e.char or "", L.KIND_LABEL[e.kind] or e.kind, name, e.qty or 1, sign * (e.amount or 0))
+    local note = e.kind == "ahdeposit" and (e.src .. (e.unknown and ", deposit unknown" or "")) or ""
+    lines[#lines + 1] = table.concat({ date("%Y-%m-%d %H:%M", e.t), e.char or "", L.KIND_LABEL[e.kind] or e.kind, quoted(e.name, e.item),
+      e.qty or 1, whole(sign * (e.amount or 0)), '"' .. note .. '"' }, ",")
+  end
+  return table.concat(lines, "\n")
+end
+
+function L:FlipsCSV(charOnly)
+  local lines = { "bought,character,item,quantity,left,paid_copper,lost_deposits_copper,unsold_listings,ah_cut_copper,received_copper,profit_copper,status,note" }
+  for _, r in ipairs(self:Flips(charOnly)) do
+    lines[#lines + 1] = table.concat({ date("%Y-%m-%d %H:%M", r.t), r.char or "", quoted(r.name, r.item), r.qty, r.left, whole(r.paid),
+      whole(r.lost), r.tries, whole(r.cut), whole(r.got), whole(r.profit), L.FlipStatus(r), r.unknown and "some deposits unknown" or "" }, ",")
   end
   return table.concat(lines, "\n")
 end
