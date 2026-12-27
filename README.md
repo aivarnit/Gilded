@@ -116,8 +116,9 @@ Sell           What you can auction from your bags, with a suggested price and t
                what's listed, sets the price and waits. Keep clicking List, once
                per listing. Listings run 8 hours unless you change it. It leaves
                out mats from your shopping list, and items a vendor pays more for.
-               If the auction house doesn't answer, it offers the last known price,
-               marked as not checked, with "List anyway". /gilded check shows what
+               The last known price shows at once; after 2 seconds you can list without
+               waiting for the check ("List now"). If the auction house doesn't answer,
+               that price stays, marked as not checked, with "List anyway". /gilded check shows what
                the last price check asked and got back.
                Skip leaves one for later; right-click Skip to never list it.
                "List my flips" opens the window again; Settings turns it off.
