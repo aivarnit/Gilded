@@ -159,7 +159,7 @@ and any errors. Paste that when reporting a problem.
 
 4. GOOD TO KNOW
 ---------------
-- Every purchase and every listing needs your click. That's a Blizzard rule, and it's safer.
+- Every purchase needs your click. That's a Blizzard rule, and it's safer.
 - Random-enchant gear ("of the Bear") is priced per name from your own scans.
   The live feed lumps all names of an item together. Gear from scans
   made by older versions was saved without its name: scan again to fill the BoE tab.
