@@ -103,6 +103,14 @@ function S:Process()
       G:Fire("SCAN_STATUS")
       C_Timer.After(0, step)
     else
+      -- which auction house was this? First, so the scan is stored with that house's prices
+      local seen = {}
+      for itemID, listings in pairs(byItem) do
+        local low = listings[1][1]
+        for j = 2, #listings do low = math.min(low, listings[j][1]) end
+        seen[itemID] = low
+      end
+      G.Prices:AutoMatch(seen)
       -- sales estimate: compare with the previous scan this session
       if next(self.listings) and self.listingsTime then
         S.EstimateSales(self.listings, byItem, scanTime - self.listingsTime, scanTime, self.bought)
@@ -129,7 +137,6 @@ function S:Process()
       self.status = ("Scanned %d auctions, %d items."):format(total, n)
       G.db.lastScanResult = { t = scanTime, auctions = total, items = n, noLink = noLink }
       G:Print(self.status)
-      G.Prices:AutoMatch()
       local missing = {}
       for itemID in pairs(byItem) do if not G.db.vendorSell[itemID] then missing[#missing + 1] = itemID end end
       G.QueueItemLoads(missing)
@@ -152,6 +159,7 @@ G:On("PLAYER_LOGIN", function() C_Timer.After(15, loadKnownVendorPrices) end)
 G:On("AUCTION_HOUSE_SHOW", function()
   loadKnownVendorPrices()
   S.ahOpen = true
+  G.Prices:FollowHouse()
   G:Fire("AH", true)
   if G.settings.autoScan then C_Timer.After(1, function() S:Start(false) end) end
 end)
@@ -180,7 +188,7 @@ function S:Flips()
   end
   local useScan = next(source) ~= nil
   local sync = _G.GildedSyncData
-  local syncFresher = sync and sync.time and sync.time > (G.db.lastScan or 0) and G.Prices:ActiveHouse()
+  local syncFresher = sync and sync.time and sync.time > (G.db.cheapTime or 0) and G.Prices:ActiveHouse()
   local scanTime = next(self.listings) and G.db.lastScan or (G.db.cheapTime or 0)
   syncFresher = syncFresher and sync.time > scanTime
   if useScan and not (G.settings.source == "sync" or (G.settings.source == "auto" and syncFresher)) then

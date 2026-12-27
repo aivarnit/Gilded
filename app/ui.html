@@ -99,6 +99,7 @@
     <label>Auction houses</label>
     <select id="house" class="grow"></select>
   </div>
+  <div class="row muted" id="houseHint" style="margin-left:160px; display:none">Characters on any other auction house get no prices from the app.</div>
   <div class="row">
     <label>Check for new prices</label>
     <select id="interval">
@@ -153,9 +154,9 @@ function render(st) {
   else { pill.className = "pill"; pill.textContent = "waiting"; }
 
   $("feedAge").textContent = st.feedTime ? "Prices from " + ago(st.feedTime, st.now) : "No prices yet";
-  const nh = (st.houses || []).length;
+  const only = (st.houses || []).find(h => h.id === st.house);
   $("feedDetail").textContent = st.lastCheck
-    ? `Last checked ${ago(st.lastCheck, st.now)}` + (nh ? ` · ${nh} auction houses` : "")
+    ? `Last checked ${ago(st.lastCheck, st.now)}` + (only ? ` · only ${only.name}` : " · all auction houses")
     : "Checking for prices...";
   const m = $("syncMsg");
   if (st.lastError) { m.className = "msg err"; m.textContent = st.lastError; }
@@ -184,12 +185,13 @@ function render(st) {
   $("autostartRow").style.display = st.canAutostart ? "" : "none";
 
   const sel = $("house"), cur = st.house;
-  const opts = [["all", "All (Gilded picks yours after your first in-game scan)"]]
-    .concat((st.houses || []).map(h => [h.id, `${h.name} (#${h.id}) · ${h.items.toLocaleString()} items`]));
+  const opts = [["all", "All (recommended: Gilded picks each character's own)"]]
+    .concat((st.houses || []).map(h => [h.id, `Only ${h.name}` + (h.items ? ` · ${h.items.toLocaleString()} items` : "")]));
   if (sel.options.length !== opts.length || sel.dataset.sig !== JSON.stringify(opts)) {
     sel.innerHTML = ""; opts.forEach(([v, t]) => sel.add(new Option(t, v))); sel.dataset.sig = JSON.stringify(opts);
   }
   sel.value = opts.some(o => o[0] === cur) ? cur : "all";
+  $("houseHint").style.display = sel.value === "all" ? "none" : "";
 
   $("ver").textContent = "Gilded app " + st.version;
   if (st.updateAvailable) { $("update").style.display = "block"; $("updVer").textContent = st.updateAvailable; }

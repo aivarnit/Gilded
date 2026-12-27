@@ -612,15 +612,22 @@ def write_history_lua(path, history, keep=HISTORY_DAYS):
 
 # --------------------------------------------------------------------------- main flow
 # Forever's auction houses, by id (all rulesets list the same 15; there is no 122).
-# Names come from the community mapping, used only for display: the addon matches your
-# house by comparing prices, not by name.
+# Blizzard names them only "Alliance Auction House" and so on, the same for every ruleset, so
+# these names replace Blizzard's. Mapping: us.forums.blizzard.com/en/blizzard/t/60822.
 KNOWN_HOUSES = {
-    110: "Alliance (PvP)", 111: "Alliance (Normal)", 112: "Alliance (Hardcore)",
-    113: "Horde (PvP)", 114: "Horde (Normal)", 115: "Horde (Hardcore)",
-    116: "Blackwater (PvP)", 117: "Blackwater (Normal)", 118: "Blackwater (Hardcore)",
-    119: "Alliance (RP)", 120: "Horde (RP)", 121: "Blackwater (RP)",
-    123: "Alliance (RP-PvP)", 124: "Horde (RP-PvP)", 125: "Blackwater (RP-PvP)",
+    110: "PvP Alliance", 111: "PvE Alliance", 112: "Hardcore Alliance",
+    113: "PvP Horde", 114: "PvE Horde", 115: "Hardcore Horde",
+    116: "PvP Blackwater", 117: "PvE Blackwater", 118: "Hardcore Blackwater",
+    119: "RP Alliance", 120: "RP Horde", 121: "RP Blackwater",
+    123: "RP-PvP Alliance", 124: "RP-PvP Horde", 125: "RP-PvP Blackwater",
 }
+
+
+def house_name(api, hid, blizzard_name=None):
+    """'US PvP Alliance'"""
+    if hid in KNOWN_HOUSES:
+        return f"{api.region.upper()} {KNOWN_HOUSES[hid]}"
+    return blizzard_name or f"House {hid}"
 
 
 def _href(obj):
@@ -656,7 +663,7 @@ def house_index(api, ruleset):
         if not auctions_link:
             continue
         data, _, st = api.get_href(auctions_link)
-        houses = [(h["id"], h.get("name") or KNOWN_HOUSES.get(h["id"]) or f"House {h['id']}", _href(h))
+        houses = [(h["id"], house_name(api, h["id"], h.get("name")), _href(h))
                   for h in (data or {}).get("auctions", []) if isinstance(h, dict) and h.get("id")]
         log(f"Auction house list via link: HTTP {st}, {len(houses)} houses")
         if houses:
@@ -665,14 +672,14 @@ def house_index(api, ruleset):
     for rs in rulesets:
         for path in (f"/data/wow/ruleset/{rs}/auctions/", f"/data/wow/ruleset/{rs}/auctions"):
             data, _, status = api.get(path, "dynamic")
-            houses = [(h["id"], h.get("name") or KNOWN_HOUSES.get(h["id"]) or f"House {h['id']}", _href(h))
+            houses = [(h["id"], house_name(api, h["id"], h.get("name")), _href(h))
                       for h in (data or {}).get("auctions", []) if isinstance(h, dict) and h.get("id")]
             if houses:
                 return houses
             log(f"Auction house list {path}: HTTP {status}")
     # (3) known ids
     log("Blizzard's auction house list is unavailable; trying the known house ids 110-125 directly.")
-    return [(hid, name, None) for hid, name in sorted(KNOWN_HOUSES.items())]
+    return [(hid, house_name(api, hid), None) for hid in sorted(KNOWN_HOUSES)]
 
 
 def probe(api, ruleset):

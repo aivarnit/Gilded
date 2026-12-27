@@ -878,7 +878,7 @@ UI.builders.flips = function(page)
     local s = _G.GildedSyncData
     if s and s.time then
       local h = G.Prices:ActiveHouse()
-      parts[#parts + 1] = "Sync: " .. G.Ago(s.time) .. (h and "" or (RED .. " (house not chosen)|r"))
+      parts[#parts + 1] = "Sync: " .. G.Ago(s.time) .. (h and (", " .. G.Prices:HouseName(h)) or (RED .. " (" .. (G.Prices:HouseProblem() or "?") .. ")|r" .. GRAY))
     end
     status:SetText(GRAY .. table.concat(parts, "   ") .. "|r")
     local flips = S:Flips()
@@ -1600,10 +1600,11 @@ UI.builders.settings = function(page)
   end
 
   local house = row("Auction house for sync data", Cycle(page, 300, function()
-    local o = { { "auto", "Auto" .. (S.matchedHouse and (" (matched " .. G.Prices:HouseName(S.matchedHouse) .. ")") or " (scan once to match)") } }
+    local auto = G.cdb.matchedHouse or G.Prices:DetectHouse() or S.matchedHouse
+    local o = { { "auto", "Auto: " .. (auto and G.Prices:HouseName(auto) or "scan once to match") } }
     for _, id in ipairs(G.Prices:HouseIDs()) do o[#o + 1] = { id, G.Prices:HouseName(id) } end
     return o
-  end, function() return S.house end, function(v) S.house = v; G:Fire("PRICES_UPDATED") end))
+  end, function() return G.cdb.house or "auto" end, function(v) G.cdb.house = v; G.Prices:FollowHouse(); G:Fire("PRICES_UPDATED") end))
 
   row("Prefer prices from", Cycle(page, 300, function()
     return { { "auto", "Whichever is newer" }, { "scan", "My in-game scans" }, { "sync", "Gilded Sync (live)" } }
@@ -1652,7 +1653,8 @@ UI.builders.settings = function(page)
     local s = _G.GildedSyncData
     local lines = {}
     if s and s.time then
-      lines[#lines + 1] = GOLD .. "Live prices:|r data from " .. G.Ago(s.time) .. " (" .. #G.Prices:HouseIDs() .. " auction houses, " .. (s.rulesetName or ("ruleset " .. tostring(s.ruleset))) .. ")."
+      local h = G.Prices:ActiveHouse()
+      lines[#lines + 1] = GOLD .. "Live prices:|r data from " .. G.Ago(s.time) .. ", " .. (h and ("using " .. G.Prices:HouseName(h) .. ".") or (RED .. (G.Prices:HouseProblem() or "?") .. "|r."))
       lines[#lines + 1] = "The Gilded app keeps them fresh; type /reload to load newer prices."
     else
       lines[#lines + 1] = GOLD .. "Live prices:|r not set up. Prices come from your in-game scans. Run the Gilded app (Gilded.exe) for hourly prices without scanning."

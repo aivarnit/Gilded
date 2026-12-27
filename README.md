@@ -22,8 +22,9 @@ tests/        addon tests (Lua 5.1 against a mocked WoW API), sync tests; app te
 1. Download **[Gilded.zip](../../releases/download/feed/Gilded.zip)**. It's rebuilt with every
    price update, so current prices and up to 14 days of price history are already inside.
 2. Copy the `Gilded` folder into `World of Warcraft\_forever_\Interface\AddOns` and restart WoW.
-3. Open the auction house and click **Scan now** once. That tells Gilded which auction house is
-   yours; prices, charts and AH Flips then use its history.
+3. Gilded picks your character's auction house (such as PvE Alliance) from its ruleset and faction.
+   `/gilded house` shows which one it uses. Trading at Blackwater? Scan there once and Gilded
+   switches to it, until you scan your own faction's auction house again.
 
 Prices stay as they were when you downloaded, plus whatever you scan. For prices that keep
 updating by themselves, use the app instead:
@@ -226,10 +227,9 @@ instead of using the app:
   e) In game, type /reload to load the newest prices (WoW only reads addon files
      at login or reload).
 
-  f) Open the AH once and let the scan run. Gilded compares your scan with every
-     auction house in the sync data and picks yours automatically (it prints
-     "matched your auction house to ..."). You can also pick it by hand in
-     Settings, or check it with /gilded house.
+  f) Gilded picks each character's auction house from its ruleset and faction, and
+     checks it against your scans. You can also pick it by hand in Settings (per
+     character), or check it with /gilded house.
      Optional: put just that house id in config.json ("houses": [110]) to
      make syncs smaller and faster.
 
