@@ -794,6 +794,25 @@ def collect_houses(api, ruleset, wanted="all", use_state=False):
     return raw, changed
 
 
+def bonus_report(api, ruleset):
+    """Diagnostic: which bonus codes Blizzard's gear listings carry. Writes nothing."""
+    codes, sizes = {}, {}
+    for hid, name, link in house_index(api, ruleset):
+        data = api.get_href(link)[0] if link else api.get(f"/data/wow/ruleset/{ruleset}/auctions/{hid}", "dynamic")[0]
+        for a in (data or {}).get("auctions", []):
+            item = a.get("item") or {}
+            bl = item.get("bonus_lists") or []
+            sizes[len(bl)] = sizes.get(len(bl), 0) + 1
+            for b in bl:
+                c = codes.setdefault(b, [0, set(), {}])
+                c[0] += 1
+                c[1].add(item.get("id"))
+                c[2][len(bl)] = c[2].get(len(bl), 0) + 1
+    print("BONUS sizes", json.dumps(sizes))
+    for b, (n, items, by_size) in sorted(codes.items(), key=lambda kv: -kv[1][0]):
+        print("BONUS", b, n, len(items), json.dumps(by_size), sorted(items)[:3])
+
+
 def static_data(api, raw, cfg, refresh_static):
     all_items = set()
     for _, (_, listings, _a) in raw.items():
@@ -896,9 +915,10 @@ def main():
     ap.add_argument("--loop", action="store_true", help="keep running and sync every interval_minutes")
     ap.add_argument("--houses", action="store_true", help="list rulesets and auction houses, then exit")
     ap.add_argument("--refresh-static", action="store_true", help="re-download vendor prices and recipes")
+    ap.add_argument("--bonus-report", action="store_true", help="print the bonus codes on gear listings and exit (writes nothing)")
     ap.add_argument("--feed", metavar="OUT.json.gz", help="write the shared feed for the desktop app (used by GitHub Actions)")
     args = ap.parse_args()
-    if args.feed:
+    if args.feed or args.bonus_report:
         cfg = dict(DEFAULT_CONFIG)
         if os.path.exists(CONFIG_PATH):
             with open(CONFIG_PATH, encoding="utf-8") as f:
@@ -908,6 +928,9 @@ def main():
                 cfg[key] = os.environ[env]
         if "PASTE" in cfg["client_id"] or "PASTE" in cfg["client_secret"]:
             sys.exit("Set BLIZZARD_CLIENT_ID and BLIZZARD_CLIENT_SECRET.")
+        if args.bonus_report:
+            bonus_report(Blizzard(cfg), cfg["ruleset_id"])
+            return
         build_feed(Blizzard(cfg), cfg, args.feed, args.refresh_static)
         return
     cfg = load_config()

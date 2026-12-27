@@ -9,6 +9,11 @@ on:
   schedule:
     - cron: "4,19,34,49 * * * *"
   workflow_dispatch:
+    inputs:
+      report:
+        description: "Only print the bonus codes on gear listings; publish nothing"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -19,6 +24,7 @@ concurrency:
 
 jobs:
   feed:
+    if: ${{ !inputs.report }}
     runs-on: ubuntu-latest
     timeout-minutes: 40
     strategy:
@@ -70,3 +76,22 @@ jobs:
             --notes "Auction data for the Gilded app. Updated every hour by the price feed workflow. You don't need to download this by hand."
           # feed-*.json.gz, history-*.json.gz and Gilded.zip
           gh release upload feed out/* --clobber
+
+  # diagnostic: reads Blizzard's data and prints a summary to the log
+  report:
+    if: ${{ inputs.report }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Print bonus codes
+        env:
+          BLIZZARD_CLIENT_ID: ${{ secrets.BLIZZARD_CLIENT_ID }}
+          BLIZZARD_CLIENT_SECRET: ${{ secrets.BLIZZARD_CLIENT_SECRET }}
+          BLIZZARD_REGION: us
+        run: python GildedSync/gilded_sync.py --bonus-report
