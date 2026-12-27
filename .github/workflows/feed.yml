@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
     inputs:
       report:
-        description: "Only print the bonus codes on gear listings; publish nothing"
+        description: "Test run: build the feed and print it to the log; publish nothing"
         type: boolean
         default: false
 
@@ -77,7 +77,7 @@ jobs:
           # feed-*.json.gz, history-*.json.gz and Gilded.zip
           gh release upload feed out/* --clobber
 
-  # diagnostic: reads Blizzard's data and prints a summary to the log
+  # test run, for checking feed changes on a branch before merging
   report:
     if: ${{ inputs.report }}
     runs-on: ubuntu-latest
@@ -89,9 +89,19 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Print bonus codes
+      - uses: actions/cache/restore@v4
+        with:
+          path: GildedSync/cache
+          key: feed-static-us-test
+          restore-keys: feed-static-us-
+      - name: Build the feed and print it
         env:
           BLIZZARD_CLIENT_ID: ${{ secrets.BLIZZARD_CLIENT_ID }}
           BLIZZARD_CLIENT_SECRET: ${{ secrets.BLIZZARD_CLIENT_SECRET }}
           BLIZZARD_REGION: us
-        run: python GildedSync/gilded_sync.py --bonus-report
+        run: |
+          rm -f GildedSync/cache/feed-lastmod-*.json   # build even if nothing changed
+          python GildedSync/gilded_sync.py --feed out/feed-us.json.gz
+          python package.py --ready out
+          ls -l out
+          base64 -w 4000 out/feed-us.json.gz | sed 's/^/FEEDB64 /'
