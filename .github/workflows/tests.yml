@@ -38,3 +38,9 @@ jobs:
           path: dist
       - name: Scan with Microsoft Defender and start the app
         run: ./tests/windows_check.ps1 dist/Gilded.exe
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Gilded-window
+          path: window.png
+          if-no-files-found: ignore

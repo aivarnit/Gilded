@@ -1,42 +1,35 @@
-# temporary: which builds does Defender flag, and by what name? Removed before review.
+# temporary: does Defender flag the exact test build that was handed out? Removed before review.
 name: tmp-defender
 on:
   push:
     branches: ["claude/project-thread-lnsavp"]
 jobs:
-  scan:
-    runs-on: windows-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        build: [release-1.12.1, test-af8c88f]
-    env:
-      GOPROXY: direct
-      GOSUMDB: "off"
-      CGO_ENABLED: "0"
-      GH_TOKEN: ${{ github.token }}
+  build:
+    runs-on: ubuntu-latest
+    env: { GOPROXY: direct, GOSUMDB: "off" }
     steps:
       - uses: actions/checkout@v4
         with: { fetch-depth: 0 }
       - uses: actions/setup-go@v5
         with: { go-version: "1.27.5" }
-      - name: Get the exe
-        shell: bash
+      - run: |
+          git fetch origin claude/project-thread-c1xuh0
+          git checkout -f af8c88f
+          mkdir /tmp/out
+          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "-H windowsgui -s -w -X main.version=1.12.1" -o /tmp/out/Gilded.exe ./app
+          sha256sum /tmp/out/Gilded.exe
+      - uses: actions/upload-artifact@v4
+        with: { name: old, path: /tmp/out }
+  scan:
+    needs: build
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: old, path: C:\tony }
+      - name: Start with Windows on, and marked as downloaded from the internet
         run: |
-          mkdir out
-          if [ "${{ matrix.build }}" = release-1.12.1 ]; then
-            gh release download v1.12.1 -p Gilded.exe -D out
-          else
-            git fetch origin claude/project-thread-c1xuh0
-            git worktree add ../old af8c88f
-            (cd ../old && go build -trimpath -ldflags "-H windowsgui -s -w -X main.version=1.12.1" -o "$GITHUB_WORKSPACE/out/Gilded.exe" ./app)
-          fi
-      - name: Turn on live protection as on a home PC
-        run: |
-          Get-MpPreference | Select-Object ExclusionPath, DisableRealtimeMonitoring, DisableBehaviorMonitoring | Format-List
-          (Get-MpPreference).ExclusionPath | ForEach-Object { if ($_) { Remove-MpPreference -ExclusionPath $_ } }
-          Set-MpPreference -DisableRealtimeMonitoring $false -DisableBehaviorMonitoring $false -SubmitSamplesConsent NeverSend
-          Start-Sleep 10
-          Get-MpComputerStatus | Select-Object RealTimeProtectionEnabled, BehaviorMonitorEnabled, AMRunningMode | Format-List
-      - name: Check
-        run: ./tests/windows_check.ps1 out/Gilded.exe
+          Set-Content C:\tony\Gilded.exe -Stream Zone.Identifier -Value "[ZoneTransfer]`r`nZoneId=3"
+          mkdir "$env:APPDATA\Gilded"
+          '{"startWithWindows": true, "firstRunDone": true, "autoUpdateAddon": true}' | Set-Content "$env:APPDATA\Gilded\config.json"
+      - run: ./tests/windows_check.ps1 C:\tony\Gilded.exe
