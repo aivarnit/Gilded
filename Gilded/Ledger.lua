@@ -134,10 +134,16 @@ end
 -- Every look at the inbox pairs mails with marks one to one, so a mail is never booked twice,
 -- but two identical sales are two mails and need two marks.
 local SAME = 300         -- the same mail's sent time, worked out twice, lands this close together
-local SAME_OPEN = 3600   -- a mail still in the open inbox can drift more: the game may not refresh its days left
+local SAME_HIDDEN = 3600 -- a mail that may be waiting behind a full mailbox
 
-local function fingerprint(kind, itemName, player, amount, count)
-  return table.concat({ kind, itemName or "", player or "", amount or 0, count or 0 }, "|")
+-- The other player's name isn't part of the fingerprint: the game often leaves it out until it has
+-- looked the name up. The marks keep it: { t = sent, p = name or "" }.
+local function fingerprint(kind, itemName, amount, count)
+  return table.concat({ kind, itemName or "", amount or 0, count or 0 }, "|")
+end
+local function playerName(name)
+  if not name or name == UNKNOWNOBJECT or name == "Unknown" then return "" end
+  return name
 end
 
 -- AH mail stays 30 days; daysLeft counts down from that.
@@ -177,7 +183,7 @@ local function readUnsold(index)
       local key, count, name, wait = attachment(index)
       if not key then return end
       return { kind = "ahdeposit", src = why, item = key, count = count, name = name or select(2, G.ItemName(key)), wait = wait,
-               refund = money or 0, sent = sentTime(daysLeft), fp = fingerprint("ah" .. why, subject) }
+               refund = money or 0, sent = sentTime(daysLeft), fp = fingerprint("ah" .. why, subject), player = "" }
     end
   end
 end
@@ -203,7 +209,8 @@ local function readInvoice(index)
     end
   end
   m.item = m.item or G.IDFromName(itemName) or itemName
-  m.fp = fingerprint(m.kind, itemName, player, m.amount, printCount)
+  m.fp = fingerprint(m.kind, itemName, m.amount, printCount)
+  m.player = playerName(player)
   return m
 end
 
@@ -223,32 +230,36 @@ local function book(m)
   end
 end
 
--- present[fp][i] = true: the mail behind mark i was in the inbox at the last look. Once a mail is
--- gone (looted), its mark only covers SAME seconds, so the next identical sale counts.
+-- present[fp][i]: "seen" = the mail behind mark i was in the inbox at the last look, "hidden" = it may
+-- still be there behind a full mailbox. Once a mail is gone (looted), its mark only covers SAME
+-- seconds, so the next identical sale counts.
 local present = {}
 
 -- Pair the mails of one fingerprint with its marks; the ones left over are new.
 local function pair(mails, marks, was)
   table.sort(mails, function(a, b) return a.sent < b.sent end)
   local used = {}
-  local function pass(window, openOnly)
-    for _, m in ipairs(mails) do
-      if not m.mark then
-        for i, t in ipairs(marks) do
-          if not used[i] and (not openOnly or was[i]) and math.abs(t - m.sent) <= window then
-            m.mark, used[i] = i, true
-            break
+  local function pass(fits)
+    for _, sameName in ipairs({ true, false }) do -- first those with the same name, then those with one missing
+      for _, m in ipairs(mails) do
+        for i, k in ipairs(marks) do
+          if not m.mark and not used[i] and (k.p == m.player or (not sameName and (k.p == "" or m.player == ""))) and fits(m, k, i) then
+            m.mark, used[i] = i, "seen"
+            if k.p == "" then k.p = m.player end
           end
         end
       end
     end
   end
-  pass(SAME)
-  pass(SAME_OPEN, true)
+  pass(function(m, k) return math.abs(k.t - m.sent) <= SAME end)
+  -- the game may show an open inbox, or one opened again later, with its old days left: the mail
+  -- then looks sent later than it was
+  pass(function(m, k, i) return was[i] == "seen" and m.sent > k.t end)
+  pass(function(m, k, i) return was[i] and math.abs(k.t - m.sent) <= SAME_HIDDEN end)
   return used
 end
 
--- taking = something is about to leave the mailbox: book everything now, even without its full name
+-- taking = the mail about to be emptied: book everything now, even without its full name
 function L:ScanInbox(taking)
   if not GetInboxNumItems or not GetInboxInvoiceInfo then return end
   local shown, total = GetInboxNumItems()
@@ -257,20 +268,21 @@ function L:ScanInbox(taking)
     local ok, m = pcall(readInvoice, i)
     if ok and m then
       if taking then m.wait = nil end
+      m.index = i
       all[#all + 1] = m
       byPrint[m.fp] = byPrint[m.fp] or {}
       table.insert(byPrint[m.fp], m)
     end
   end
-  G.db.ledgerSeen = G.db.ledgerSeen or {}
-  local seen, now = G.db.ledgerSeen, {}
+  local seen, now = G.db.mailSeen, {}
   for fp, mails in pairs(byPrint) do
     seen[fp] = seen[fp] or {}
     now[fp] = pair(mails, seen[fp], present[fp] or {})
     for _, m in ipairs(mails) do
       if not m.mark and not m.wait then
-        table.insert(seen[fp], m.sent)
-        now[fp][#seen[fp]] = true
+        table.insert(seen[fp], { t = m.sent, p = m.player })
+        m.newMark = #seen[fp]
+        now[fp][m.newMark] = "seen"
       end
     end
   end
@@ -278,12 +290,13 @@ function L:ScanInbox(taking)
   if total and total > (shown or 0) then
     for fp, was in pairs(present) do
       now[fp] = now[fp] or {}
-      for i in pairs(was) do now[fp][i] = true end
+      for i in pairs(was) do now[fp][i] = now[fp][i] or "hidden" end
     end
   end
   present = now
   table.sort(all, function(a, b) return a.sent < b.sent end)
   for _, m in ipairs(all) do
+    if m.index == taking then present[m.fp][m.mark or m.newMark] = "hidden" end -- gone in a moment
     if not m.mark and not m.wait then book(m) end
   end
 end
@@ -294,19 +307,79 @@ G:On("MAIL_INBOX_UPDATE", function() L:ScanInbox() end)
 local function prehook(fname)
   local orig = _G[fname]
   if type(orig) ~= "function" then return end
-  _G[fname] = function(...)
-    pcall(L.ScanInbox, L, true)
-    return orig(...)
+  _G[fname] = function(index, ...)
+    pcall(L.ScanInbox, L, index or true)
+    return orig(index, ...)
   end
 end
 for _, f in ipairs({ "TakeInboxMoney", "TakeInboxItem", "AutoLootMailItem", "DeleteInboxItem" }) do prehook(f) end
 
+function L:Remove(entry)
+  for i, e in ipairs(G.db.ledger) do
+    if e == entry then
+      table.remove(G.db.ledger, i)
+      G.db.ledgerRemoved = G.db.ledgerRemoved or {} -- kept in the saved file, in case it was a mistake
+      table.insert(G.db.ledgerRemoved, e)
+      G:Fire("LEDGER_UPDATED")
+      return true
+    end
+  end
+end
+
+-- Up to 1.12.1 (db.ledgerSeen) the player's name was part of the fingerprint, so a mail read before
+-- and after the game knew the name was booked twice. Move the marks over, and take out the second
+-- entry where a mark without a name and one with a name are the same mail.
+function L:MoveMarks()
+  local old, removed = G.db.ledgerSeen, 0
+  G.db.mailSeen, G.db.ledgerSeen = G.db.mailSeen or {}, nil
+  local function entry(kind, amount, t, skip)
+    for _, e in ipairs(G.db.ledger) do
+      if e ~= skip and e.kind == kind and e.t == t and e.amount == math.floor(amount + 0.5) then return e end
+    end
+  end
+  local named, nameless = {}, {}
+  for print, times in pairs(old or {}) do
+    local kind, item, player, amount, count = print:match("^([^|]*)|(.*)|([^|]*)|([^|]*)|([^|]*)$")
+    if kind then
+      player = playerName(player)
+      local to = player == "" and nameless or named
+      for _, t in ipairs(times) do
+        to[#to + 1] = { fp = fingerprint(kind, item, amount, count), kind = kind, amount = tonumber(amount) or 0, t = t, p = player }
+      end
+    end
+  end
+  for _, n in ipairs(nameless) do
+    local best
+    for _, k in ipairs(named) do
+      if not k.twin and k.fp == n.fp and math.abs(k.t - n.t) <= SAME and (not best or math.abs(k.t - n.t) < math.abs(best.t - n.t)) then best = k end
+    end
+    if best then
+      best.twin, n.p = true, best.p
+      local first = entry(n.kind, n.amount, n.t)
+      local second = first and entry(n.kind, n.amount, best.t, first)
+      if second and self:Remove(second) then removed = removed + 1 end
+    end
+  end
+  for _, list in ipairs({ nameless, named }) do
+    for _, k in ipairs(list) do
+      if not k.twin then
+        G.db.mailSeen[k.fp] = G.db.mailSeen[k.fp] or {}
+        table.insert(G.db.mailSeen[k.fp], { t = k.t, p = k.p })
+      end
+    end
+  end
+  if removed > 0 then
+    G:Print(("took %d entr%s out of the ledger: the same mail had been counted twice."):format(removed, removed == 1 and "y" or "ies"))
+  end
+end
+
 -- Drop dedupe marks older than 31 days (mail can't be older than 30).
 G:Listen("DB_READY", function()
+  L:MoveMarks()
   local cutoff = time() - 31 * 86400
-  for fp, list in pairs(G.db.ledgerSeen or {}) do
-    for i = #list, 1, -1 do if list[i] < cutoff then table.remove(list, i) end end
-    if #list == 0 then G.db.ledgerSeen[fp] = nil end
+  for fp, list in pairs(G.db.mailSeen) do
+    for i = #list, 1, -1 do if list[i].t < cutoff then table.remove(list, i) end end
+    if #list == 0 then G.db.mailSeen[fp] = nil end
   end
   for i = #G.db.posts, 1, -1 do -- its mail is gone by now too
     if G.db.posts[i].t < cutoff - 2 * 86400 then table.remove(G.db.posts, i) end

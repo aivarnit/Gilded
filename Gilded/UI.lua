@@ -1465,7 +1465,12 @@ UI.builders.ledger = function(page)
     { title = "Lost deposits", width = 100, align = "RIGHT", text = function(r) return lostCell(r) end, sort = function(r) return r.lost end },
     { title = "Profit", width = 110, align = "RIGHT", text = function(r) return colorMoneyShort(r.profit) end, sort = function(r) return r.profit end },
   }
-  local txList = List(page, txCols)
+  local txList = List(page, txCols, function(e, mouse)
+    if mouse == "RightButton" and IsShiftKeyDown() then G.Ledger:Remove(e); page:Refresh() end
+  end, function(e, tt)
+    tt:AddLine(ledgerCell(e.item, e.name))
+    tt:AddLine(GRAY .. "Shift+right-click to remove this entry from the ledger.|r", 1, 1, 1, true)
+  end)
   txList:SetPoint("TOPLEFT", 0, -64); txList:SetPoint("BOTTOMRIGHT", 0, 0)
   txList.sortCol, txList.sortDesc = 1, true
   local itemList = List(page, itemCols)

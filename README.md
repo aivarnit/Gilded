@@ -105,7 +105,8 @@ Ledger         Everything you bought and sold: AH sales (after the cut), AH
                each auction house purchase, with what you paid, deposits lost on
                listings that expired or were cancelled, the AH cut, what you got and
                the profit. Hover one for the price that breaks even. Right-click
-               something you kept or used to take it off the list. AH sales and buys are read from the mail Blizzard sends
+               something you kept or used to take it off the list. In
+               "Transactions", Shift+right-click removes a wrong entry. AH sales and buys are read from the mail Blizzard sends
                you. Open your mailbox and it books them automatically, even if
                another mail addon loots them.
 
