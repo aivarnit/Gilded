@@ -207,6 +207,18 @@ def base_id(key):
     return int(key) % VKEY
 
 
+def is_named(key):
+    return int(key) >= VKEY
+
+
+def name_code(item):
+    """Forever puts the name ("of the Bear") of a piece of gear in bonus_lists, as its only
+    entry: the same code the addon reads from item links. Checked on 235,000 listings in
+    December 2026: never more than one entry, and every code sits on several listings."""
+    codes = item.get("bonus_lists") or []
+    return codes[0] if len(codes) == 1 else None
+
+
 # Every field Blizzard sends about an auctioned item, with how often it was set. Logged once per
 # run: named gear needs "rand" (or whatever Blizzard calls it), and this shows if it's there.
 item_fields = {}
@@ -221,11 +233,13 @@ def collect_listings(payload, into, auctions=None):
                 item_fields[field] = item_fields.get(field, 0) + 1
         if item_id:
             item_id = variant_key(item_id, item.get("rand"))
+        # named gear counts twice: for the piece under any name, and for this exact name
+        named = item_id if not item_id or is_named(item_id) else variant_key(item_id, name_code(item))
         qty = a.get("quantity") or 1
         if not item_id:
             continue
         if auctions is not None and a.get("id") is not None:
-            auctions[str(a["id"])] = (item_id, qty, a.get("time_left") or "")
+            auctions[str(a["id"])] = (named, qty, a.get("time_left") or "")
         if a.get("unit_price"):
             unit = a["unit_price"]
         elif a.get("buyout"):
@@ -233,13 +247,38 @@ def collect_listings(payload, into, auctions=None):
         else:
             continue  # bid-only auction
         into.setdefault(item_id, []).append((unit, qty))
+        if named != item_id:
+            into.setdefault(named, []).append((unit, qty))
+
+
+def with_bases(sold):
+    """Add sales of named gear to the piece's own total."""
+    out = dict(sold)
+    for key, n in sold.items():
+        if is_named(key):
+            out[base_id(key)] = round(out.get(base_id(key), 0) + n, 1)
+    return out
+
+
+def summarize_named(listings, sales):
+    """Row per named piece: min, market, qty, 0, 0, soldLastHour, soldLast24h, second cheapest (0 = none).
+    Same columns as summarize; vendor flips are counted on the piece itself."""
+    out = {}
+    for key, ls in listings.items():
+        if is_named(key):
+            s = stats(ls)  # also sorts
+            second = int(ls[0][0] if ls[0][1] > 1 else ls[1][0] if len(ls) > 1 else 0)
+            out[key] = (s[0], s[1], s[2], 0, 0, sales[0].get(key, 0), sales[1].get(key, 0), second)
+    return out
 
 
 def summarize(listings, vendor, sales=None):
     """Row per item: min, market, qty, flipQty, flipProfit[, soldLastHour, soldLast24h]."""
-    last_hour, day = sales or ({}, {})
+    last_hour, day = map(with_bases, sales or ({}, {}))
     out = {}
     for item_id, ls in listings.items():
+        if is_named(item_id):
+            continue
         s = stats(ls)
         if not s:
             continue
@@ -257,7 +296,7 @@ def summarize(listings, vendor, sales=None):
     # items that sold out completely still have sales worth knowing about
     if sales is not None:
         for item_id, n in day.items():
-            if item_id not in out and n > 0:
+            if item_id not in out and n > 0 and not is_named(item_id):
                 out[item_id] = (0, 0, 0, 0, 0, last_hour.get(item_id, 0), n)
     return out
 
@@ -418,15 +457,19 @@ def lua_num(x):
     return str(x)
 
 
-def write_lua(path, ruleset, ruleset_name, houses, vendor, recipes, used_items, sales_since=None, when=None):
+def write_lua(path, ruleset, ruleset_name, houses, vendor, recipes, used_items, sales_since=None, when=None, named_since=None):
     lines = ["-- Written by Gilded Sync. Do not edit; it is replaced on every sync.", "GildedSyncData = {"]
     lines.append(f"  version = 1, time = {int(when or time.time())}, ruleset = {ruleset}, rulesetName = {lua_str(ruleset_name)},"
-                 + (f" salesSince = {int(sales_since)}," if sales_since else ""))
+                 + (f" salesSince = {int(sales_since)}," if sales_since else "")
+                 + (f" namedSince = {int(named_since)}," if named_since else ""))
     lines.append("  houses = {")
     for hid, h in sorted(houses.items()):
         lines.append(f"    [{hid}] = {{ name = {lua_str(h['name'])}, items = {{")
         for item_id, row in sorted(h["items"].items(), key=lambda kv: int(kv[0])):
             lines.append(f"      [{item_id}]={{{','.join(lua_num(v) for v in row)}}},")
+        lines.append("    }, named = {")
+        for key, row in sorted((h.get("named") or {}).items(), key=lambda kv: int(kv[0])):
+            lines.append(f"      [{key}]={{{','.join(lua_num(v) for v in row)}}},")
         lines.append("    } },")
     lines.append("  },")
     lines.append("  vendorSell = {")
@@ -567,7 +610,7 @@ def add_to_history(merged, feed):
     today = feed["time"] // 86400
     for hid, h in feed["houses"].items():
         items = merged.setdefault(hid, {})
-        for item_id, row in h["items"].items():
+        for item_id, row in [*h["items"].items(), *h.get("named", {}).items()]:
             if row[0] <= 0:
                 continue  # sold out: no price today
             days = items.setdefault(item_id, {})
@@ -773,13 +816,24 @@ def collect_houses(api, ruleset, wanted="all", use_state=False):
             changed = True
         if any_data:
             raw[hid] = (name, listings, auctions if fresh else None)
-        log(f"House {hid} {name}: {sum(len(v) for v in listings.values())} listings, {len(listings)} items"
+        log(f"House {hid} {name}: {sum(len(v) for k, v in listings.items() if not is_named(k))} listings, "
+            f"{sum(not is_named(k) for k in listings)} items, {sum(is_named(k) for k in listings)} named pieces"
             f" (HTTP {'/'.join(str(x) for x in statuses)})")
     if item_fields:
         log("Item fields from Blizzard: " + ", ".join(f"{k} ({n})" for k, n in sorted(item_fields.items())))
     if use_state and changed:
         save_json("state.json", state)
     return raw, changed
+
+
+def named_since(region, sales_since):
+    """When sales of named gear started being counted by name (never before sales tracking itself)."""
+    path = f"named-since-{region}.json"
+    since = load_json(path, None)
+    if not since:
+        since = int(time.time())
+        save_json(path, since)
+    return max(since, sales_since or 0)
 
 
 def static_data(api, raw, cfg, refresh_static):
@@ -823,8 +877,10 @@ def build_feed(api, cfg, out_path, refresh_static=False):
     for hid, (name, listings, auctions) in raw.items():
         sales = sales_for(f"{cfg['region']}-{hid}", auctions)
         since = min(since or sales[2], sales[2])
-        feed["houses"][str(hid)] = {"name": name, "items": {str(k): list(v) for k, v in summarize(listings, vendor, sales[:2]).items()}}
+        feed["houses"][str(hid)] = {"name": name, "items": {str(k): list(v) for k, v in summarize(listings, vendor, sales[:2]).items()},
+                                    "named": {str(k): list(v) for k, v in summarize_named(listings, sales).items()}}
     feed["salesSince"] = since
+    feed["namedSince"] = named_since(cfg["region"], since)
     if not feed["houses"]:
         probe(api, ruleset)
         sys.exit("No auction data came back from Blizzard; not publishing an empty feed. See the probe above.")
@@ -860,9 +916,10 @@ def sync_once(api, cfg, refresh_static=False):
     for hid, (name, listings, auctions) in raw.items():
         sales = sales_for(f"{cfg['region']}-{hid}", auctions)
         since = min(since or sales[2], sales[2])
-        houses_out[hid] = {"name": name, "items": summarize(listings, vendor, sales[:2])}
+        houses_out[hid] = {"name": name, "items": summarize(listings, vendor, sales[:2]), "named": summarize_named(listings, sales)}
     out_path = os.path.join(out_dir, "SyncData.lua")
-    write_lua(out_path, ruleset, ruleset_name(api, ruleset), houses_out, vendor, recipes, used, since)
+    write_lua(out_path, ruleset, ruleset_name(api, ruleset), houses_out, vendor, recipes, used, since,
+              named_since=named_since(cfg["region"], since))
     size = os.path.getsize(out_path) / 1e6
     log(f"Wrote {out_path} ({size:.1f} MB). Type /reload in game to load it.")
 

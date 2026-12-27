@@ -9,6 +9,11 @@ on:
   schedule:
     - cron: "4,19,34,49 * * * *"
   workflow_dispatch:
+    inputs:
+      report:
+        description: "Test run: build the feed and print it to the log; publish nothing"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -19,6 +24,7 @@ concurrency:
 
 jobs:
   feed:
+    if: ${{ !inputs.report }}
     runs-on: ubuntu-latest
     timeout-minutes: 40
     strategy:
@@ -70,3 +76,32 @@ jobs:
             --notes "Auction data for the Gilded app. Updated every hour by the price feed workflow. You don't need to download this by hand."
           # feed-*.json.gz, history-*.json.gz and Gilded.zip
           gh release upload feed out/* --clobber
+
+  # test run, for checking feed changes on a branch before merging
+  report:
+    if: ${{ inputs.report }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/cache/restore@v4
+        with:
+          path: GildedSync/cache
+          key: feed-static-us-test
+          restore-keys: feed-static-us-
+      - name: Build the feed and print it
+        env:
+          BLIZZARD_CLIENT_ID: ${{ secrets.BLIZZARD_CLIENT_ID }}
+          BLIZZARD_CLIENT_SECRET: ${{ secrets.BLIZZARD_CLIENT_SECRET }}
+          BLIZZARD_REGION: us
+        run: |
+          rm -f GildedSync/cache/feed-lastmod-*.json   # build even if nothing changed
+          python GildedSync/gilded_sync.py --feed out/feed-us.json.gz
+          python package.py --ready out
+          ls -l out
+          base64 -w 4000 out/feed-us.json.gz | sed 's/^/FEEDB64 /'

@@ -25,7 +25,7 @@ def data_files(folder):
             f = gs.read_gz(feed_path)
             p = os.path.join(tmp, "s.lua")
             gs.write_lua(p, f["ruleset"], f["rulesetName"], {int(k): v for k, v in f["houses"].items()},
-                         f["vendorSell"], f["recipes"], [int(i) for i in f["vendorSell"]], f.get("salesSince"), f["time"])
+                         f["vendorSell"], f["recipes"], [int(i) for i in f["vendorSell"]], f.get("salesSince"), f["time"], f.get("namedSince"))
             out["Gilded/Data/SyncData.lua"] = open(p, encoding="utf-8").read()
         if hist_path.exists():
             p = os.path.join(tmp, "h.lua")
