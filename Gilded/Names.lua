@@ -322,7 +322,8 @@ G:Listen("AH", function(open)
 end)
 
 -- ---------------------------------------------------------------- deals
--- Sales a day, or nil plus the hours of scans so far when that's too little to go on: one copy
+-- Sales a day (an estimate from the download when it has the piece), or nil plus the hours of your
+-- own scans so far when that's too little to go on: one copy
 -- gone between two scans 15 minutes apart would otherwise read as 96 a day.
 function N.SoldPerDay(key)
   local sales = G.Prices:Sales(key)

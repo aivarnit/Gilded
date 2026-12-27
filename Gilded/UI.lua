@@ -1229,7 +1229,7 @@ UI.builders.names = function(page)
     if r.sold then
       G.Prices:SalesLines(r.key, r.listed, function(a, b) tt:AddDoubleLine(a, b, 1, 1, 1, 1, 1, 1) end)
     else
-      tt:AddLine(GRAY .. ("Sales speed not known yet: needs 2 hours between scans without a /reload, has %d min.|r"):format(math.floor(hours * 60)), 1, 1, 1, true)
+      tt:AddLine(GRAY .. ("Sales speed not known: this piece isn't in the download. Your own scans need to cover 2 hours without a /reload, so far %d min.|r"):format(math.floor(hours * 60)), 1, 1, 1, true)
     end
     tt:AddDoubleLine("You'd get, after the AH cut", G.Money(r.net), 1, 1, 1, 1, 1, 1)
     local gold = GetMoney()
@@ -1261,7 +1261,7 @@ UI.builders.names = function(page)
     status:SetText(GRAY .. (S.scanning and (S.status or "Scanning...") or from == "sync" and ("Listings downloaded " .. G.Ago(when) .. "; scan for the latest")
       or ("Last scan: " .. (last and G.Ago(last.t) or "none")))
       .. ("   Learned %d names from %d pieces of gear"):format(M.names, M.pieces)
-      .. ((from == "scan" and last and (last.noLink or 0) > 0) and (". %d auctions weren't loaded yet; the next scan reads more"):format(last.noLink) or "") .. "|r")
+      .. ((from == "scan" and last and (last.noLink or 0) > 0) and (". %d pieces of gear couldn't be read; the next scan reads more"):format(last.noLink) or "") .. "|r")
     page.suffix:Refresh()
     local rows, hidden = G.Names:Deals()
     local shown = 0
@@ -1278,7 +1278,8 @@ UI.builders.names = function(page)
     if M.names == 0 then text = "Gilded hasn't seen enough gear with suffixes (\"of the Bear\") yet. Run the Gilded app and type /reload, or open the auction house and let a scan finish."
     elseif hidden.unknown > 0 and hidden.conf == 0 and hidden.profit == 0 then text = "Still learning what these names are worth. Scan again on other days."
     elseif F.minConf == 3 and hidden.conf > 0 then text = "High price data needs 3 or more past days of the same item at about the same price. Keep scanning daily, or set Price data to \"medium+\" (riskier)."
-    elseif hidden.nosales > 0 then text = "Sales speed isn't known yet for this gear. It comes from scans at least 2 hours apart in total, without a /reload between them. Set Sold/day to \"any\" to see these (riskier)."
+    elseif hidden.nosales > 0 then text = "Sales speed isn't known for this gear. It comes from the download: run the Gilded app and type /reload, or set Sold/day to \"any\" (riskier)."
+    elseif hidden.slowsales > 0 then text = "The underpriced gear here sells slower than you asked for. One suffix on one piece rarely sells every day: try Sold/day \"0.5+\" or \"any\"."
     elseif next(F.suffixes) then text = "Nothing with the suffixes you picked is listed far enough under its value right now. Pick more suffixes, or tick \"Near misses\"."
     else text = "No gear with a suffix is listed far enough under its value right now. Tick \"Near misses\", or set Price data to \"any\" (riskier)." end
     tip:SetText(GRAY .. text .. "|r")

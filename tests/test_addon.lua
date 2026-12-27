@@ -1095,6 +1095,34 @@ do
   for _, k in ipairs({ "prices", "history", "sales", "cheap", "cheapTime", "syncHistoryTime", "dataHouse", "otherHouses", "scansSorted" }) do db[k] = keep[k] end
   _G.GildedSyncData, c.house, c.matchedHouse, G.Scanner.listings = saved.sync, saved.house, saved.matched, saved.listings
 end
+-- gear the client hadn't loaded: read again until its suffix is known
+do
+  local db, SC = G.db, G.Scanner
+  local keep, listings, when, rep, last = {}, SC.listings, SC.listingsTime, MOCK.replicate, db.lastScan
+  for _, k in ipairs({ "prices", "history", "sales", "cheap", "cheapTime", "lastScanResult", "variantLinks", "suffixNames" }) do keep[k] = db[k] end
+  db.prices, db.history, db.sales, db.suffixNames = {}, {}, {}, {}
+  local link, open = C_AuctionHouse.GetReplicateItemLink, SC.ahOpen
+  MOCK.items[90050] = { name = "Late Cloak", sell = 100, stack = 1, quality = 2 }
+  MOCK.replicate = { { name = "Late Cloak", count = 1, buyout = 700, id = 90050 }, { name = "Late Cloak", count = 1, buyout = 900, id = 90050 },
+                     { name = "Never Cloak", count = 1, buyout = 800, id = 90051 } }
+  local asks = 0
+  C_AuctionHouse.GetReplicateItemLink = function(i)
+    asks = asks + 1
+    if i == 0 and asks > 5 then return "|Hitem:90050::::::::60:1::1:1:12754:|h[Late Cloak of the Defender]|h" end
+    if i == 1 then return "|Hitem:90050::::::::60:1:::|h[Late Cloak]|h" end
+  end
+  SC.ahOpen, SC.scanning, SC.processing = true, true, false
+  SC:Process()
+  MOCK.flush()
+  local key = G.VariantKey(90050, 12754)
+  check("late suffix read on a later pass", db.prices[key] and db.prices[key][1] == 700 and db.prices[90050] ~= nil, asks)
+  check("moved, not copied", SC.listings[key] and #SC.listings[key] == 1 and #SC.listings[90050] == 1 and SC.listings[90050][1][1] == 900)
+  check("gives up on gear that never loads", not SC.scanning and db.lastScanResult.noLink == 1 and SC.listings[90051] ~= nil)
+  C_AuctionHouse.GetReplicateItemLink, SC.ahOpen, MOCK.replicate, SC.listings, SC.listingsTime, db.lastScan = link, open, rep, listings, when, last
+  for _, k in ipairs({ "prices", "history", "sales", "cheap", "cheapTime", "lastScanResult", "variantLinks", "suffixNames" }) do db[k] = keep[k] end
+  MOCK.items[90050] = nil
+  G:Fire("PRICES_UPDATED")
+end
 -- BoE from the download alone: no scan, no names learned yet
 do
   local db, N, S = G.db, G.Names, G.settings
@@ -1137,7 +1165,21 @@ do
   local rows = N:Deals()
   check("downloaded BoE deal without a scan", #rows == 1 and rows[1].key == deal and rows[1].cheapest == 60000 and rows[1].resale > 120000 and rows[1].resale < 199000, rows[1] and rows[1].resale)
   check("with days of history behind it", rows[1] and rows[1].est.days == 3 and rows[1].est.agree == 3 and rows[1].conf >= 2, rows[1] and rows[1].conf)
-  check("sales and copies listed too", rows[1] and rows[1].sold == 6 and rows[1].listed == 4)
+  -- the piece sells 9 a day over 12 copies, 4 of them this one: 3 a day; 6 really counted in 24h
+  check("sales and copies listed too", rows[1] and rows[1].sold == 4.5 and rows[1].listed == 4, rows[1] and rows[1].sold)
+  local sync = _G.GildedSyncData
+  sync.namedSince = sync.time + 5 -- the first download with suffixes: nothing counted by suffix yet
+  local e = G.Prices:Sales(deal)
+  check("sales estimated from the piece's own", e and e.src == "estimate" and e.perDay == 3 and N.SoldPerDay(deal) == 3, e and e.perDay)
+  check("estimate is marked", G.Prices:SalesCell(deal, 4):find("~3", 1, true) ~= nil)
+  local said = {}
+  G.Prices:SalesLines(deal, 4, function(a, b) said[#said + 1] = a .. "=" .. b end)
+  check("tooltip says estimate", said[1] == "Sold (estimate)=~3/day" and said[2] == "This piece, any suffix=9/day", said[1])
+  S.names.minSales = 1
+  check("not hidden by Sold/day 1+", #N:Deals() == 1)
+  S.names.minSales = 0
+  check("a suffix only you scanned counts as one copy", math.abs(G.Prices:Sales(G.VariantKey(90005, 5)).perDay - 0.75) < 0.001)
+  sync.namedSince = time() - 90000
   check("price of an exact name", G.Prices:Get(deal).min == 60000 and G.Prices:Get(90005).min == 50000 and G.Prices:Get(G.VariantKey(90005, 5)) == nil)
   G.UI:Show("names")
   check("tab draws from the download", select(2, N.Listings()) == "sync")

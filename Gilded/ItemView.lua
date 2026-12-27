@@ -345,7 +345,7 @@ function IV:Refresh()
   local vals = {
     usual and (G.MoneyShort(usual) .. (refSrc == "history" and "" or GRAY .. " *|r")) or (GRAY .. "-|r"),
     cur and G.MoneyShort(cur) or (GRAY .. "-|r"),
-    sales and ((sales.src == "scan" and "~" or "") .. G.Prices.FmtCount(sales.perDay)) or (GRAY .. "not known|r"),
+    sales and ((sales.src ~= "feed" and "~" or "") .. G.Prices.FmtCount(sales.perDay)) or (GRAY .. "not known|r"),
     listed and G.Commas(listed) or (GRAY .. "-|r"),
     high30 and G.MoneyShort(high30) or (GRAY .. "-|r"),
     (vendor and vendor > 0) and G.MoneyShort(vendor) or (GRAY .. "-|r"),
