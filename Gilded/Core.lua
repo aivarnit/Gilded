@@ -325,8 +325,11 @@ end
 function G.SearchKey(key) return C_AuctionHouse.MakeItemKey(G.BaseID(key)) end
 function G.SendSearch(key, sorts)
   local AH = C_AuctionHouse
-  local send = (G.Suffix(key) ~= 0 or G.IsGear(key)) and AH.SendSellSearchQuery or AH.SendSearchQuery
-  return pcall(send, G.SearchKey(key), sorts, true)
+  local sell = (G.Suffix(key) ~= 0 or G.IsGear(key)) and AH.SendSellSearchQuery
+  local ok, err = pcall(sell or AH.SendSearchQuery, G.SearchKey(key), sorts, true)
+  G.Seller:Trace(("asked for %s with the %s search, sort %s%s"):format(tostring(G.BaseID(key)), sell and "sell" or "normal",
+    tostring(sorts[1] and sorts[1].sortOrder), ok and "" or ", refused: " .. tostring(err)))
+  return ok, err
 end
 -- Results come in pages. Asks for the next one; false when there are no more.
 function G.MoreResults(itemKey)
@@ -585,6 +588,7 @@ SlashCmdList.GILDED = function(msg)
   elseif cmd == "bags" then G.UI:Show("bags")
   elseif cmd == "house" then G.Prices:ReportHouse()
   elseif cmd == "diag" then G:Diag()
+  elseif cmd == "check" then G.Seller:PrintTrace()
   elseif cmd == "minimap" then G.Minimap:ToggleHidden()
   elseif cmd == "recipes" then G.Crafting.Capture("trade"); G:Diag()
   elseif cmd == "dock" then local ok, err = pcall(G.AHTab.Dock, G.AHTab); if not ok then G:Error("dock", err) end
@@ -596,7 +600,7 @@ SlashCmdList.GILDED = function(msg)
     G:Print(G.ItemName(id) .. ": min " .. G.Money(p and p.min) .. ", market " .. G.Money(p and p.market)
       .. ", vendor " .. G.Money(G.Vendor:Sell(id)) .. (p and (" (" .. p.src .. ", " .. G.Ago(p.t) .. ")") or ""))
   else
-    G:Print("/gilded [scan | flips | ahflips | names | craft | shop | sell | ledger | bags | house | minimap | price <item> | diag]")
+    G:Print("/gilded [scan | flips | ahflips | names | craft | shop | sell | ledger | bags | house | minimap | price <item> | check | diag]")
   end
 end
 

@@ -113,9 +113,18 @@ end
 
 local function scanListings(key)
   local out = {}
-  for _, l in ipairs(G.Scanner:CurrentListings()[key] or {}) do out[#out + 1] = { unit = l[1], qty = l[2] } end
-  return out
+  local list, when = G.Scanner:ListingsOf(key), G.db.cheapTime or 0
+  -- the download, when it's newer: only the cheapest copy, and for gear with a suffix the second one
+  local s, row = _G.GildedSyncData, G.Prices:SyncRow(key)
+  if row and (row[1] or 0) > 0 and (row[3] or 1) > 0 and G.settings.source ~= "scan" and ((s.time or 0) > when or not list) then
+    list, when = { { row[1], 1 } }, s.time or 0
+    if G.Suffix(key) ~= 0 and (row[8] or 0) > 0 then list[2] = { row[8], 1 } end
+  end
+  for _, l in ipairs(list or {}) do out[#out + 1] = { unit = l[1], qty = l[2] } end
+  return out, #out > 0 and when or nil
 end
+-- How old the prices are that count when the live check gives nothing (nil = there are none).
+function S:LastSeen(key) return (select(2, scanListings(key))) end
 
 -- ---------------------------------------------------------------- bags
 local function location(bag, slot)
@@ -186,8 +195,10 @@ function S:Row(key)
   return self:Rows(key)[1]
 end
 
-local function sorts()
-  local order = Enum and Enum.AuctionHouseSortOrder and Enum.AuctionHouseSortOrder.Price or 0
+-- Commodities are sorted by price each, anything else by buyout, like in Blizzard's own lists.
+local function sorts(commodity)
+  local orders = Enum and Enum.AuctionHouseSortOrder
+  local order = commodity and (orders and orders.Price or 0) or (orders and orders.Buyout or 4)
   return { { sortOrder = order, reverseSort = false } }
 end
 
@@ -198,7 +209,25 @@ function S:Clear()
   changed()
 end
 
-function S:Select(key)
+-- What was asked and what came back, for /gilded check.
+local trace = {}
+function S:Trace(text)
+  if self.state ~= "checking" then return end
+  trace[#trace + 1] = ("%.1fs %s"):format((GetTime and GetTime() or 0) - (self.began or 0), text)
+  if #trace > 14 then table.remove(trace, 2) end -- keep the first line: what was asked
+end
+function S:PrintTrace()
+  if #trace == 0 then G:Print("no price check yet. Pick an item in the Sell tab with the auction house open.") return end
+  G:Print("last price check: " .. (self.traceOf or "?"))
+  for _, l in ipairs(trace) do G:Print(l) end
+end
+
+local WAIT = 6       -- seconds without anything new before a check counts as unanswered
+local LOOKS = 40     -- half seconds a check can take in all, when many pages keep coming
+local MAX_PAGES = 12 -- pages of results to go through for one item
+
+-- offline = price it from the last known listings, without asking the auction house
+function S:Select(key, offline)
   local message = self.key == key and self.message or nil
   self:Clear()
   local row = self:Row(key)
@@ -208,15 +237,31 @@ function S:Select(key)
   self.qty = self.commodity and row.count or 1
   self:Reprice()
   if G.Scanner.ahOpen then
-    self.state = "checking"
+    self.state = offline and "ready" or "checking"
+  end
+  if self.state == "checking" then
     local ticket = self.ticket
-    local function late() return S.ticket ~= ticket or S.state ~= "checking" end
-    G.SendSearch(key, sorts())
-    C_Timer.After(6, function()
-      if late() then return end
-      S.state, S.message = "ready", "Couldn't check live listings; this price is from your last scan."
+    trace, self.traceOf = {}, G.ItemName(key)
+    self.began = GetTime and GetTime() or 0
+    self.pages, self.idle, self.more, self.seen = 0, 0, nil, nil
+    -- the auction house's own number for this item's suffix, to know its rows by
+    local loc = self:Find(key)
+    local own = G.Suffix(key) ~= 0 and loc and call("GetItemKeyFromItem", loc)
+    self.ahSuffix = own and (own.itemSuffix or 0) ~= 0 and own.itemSuffix or nil
+    G.SendSearch(key, sorts(self.commodity))
+    -- Look every half second too: when the results are already there, no event may come.
+    local function look()
+      if S.ticket ~= ticket or S.state ~= "checking" then return end
+      S.idle, S.looks = S.idle + 0.5, S.looks + 1
+      if not S.commodity then S:ReadGear(G.SearchKey(key)) end
+      if S.ticket ~= ticket or S.state ~= "checking" then return end
+      if S.idle < WAIT and S.looks < LOOKS then return end
+      S:Trace("gave up waiting")
+      S.state, S.message = "ready", "Couldn't check live listings; this price is from the last ones known."
       changed()
-    end)
+    end
+    self.looks = 0
+    for i = 1, LOOKS do C_Timer.After(i * 0.5, look) end
   end
   changed()
 end
@@ -253,19 +298,71 @@ end
 G:On("COMMODITY_SEARCH_RESULTS_UPDATED", function(itemID)
   if S.state == "checking" and itemID == S.key then S:SetLive(G.ItemView.ReadCommodity(itemID) or {}) end
 end)
-local function onItemResults(itemKey)
-  if S.state ~= "checking" or not itemKey or itemKey.itemID ~= G.BaseID(S.key) then return end
-  local rows = G.ItemView.ReadItems(itemKey, S.key) or {}
-  -- none of this name: that may be the AH window's search for another name, or only the first
-  -- page; wait for the rest before believing nothing is listed
-  if G.Suffix(S.key) == 0 then -- copies with a suffix are something else
-    for i = #rows, 1, -1 do if G.Suffix(rows[i].key) ~= 0 then table.remove(rows, i) end end
+-- The rows for the picked item under itemKey, how many rows there are in all, and how many of those
+-- can't be told apart (the game hasn't loaded them).
+local function readGear(itemKey)
+  local n = call("GetNumItemSearchResults", itemKey) or 0
+  local rows, unread, suffix = {}, 0, G.Suffix(S.key)
+  for i = 1, n do
+    local r = call("GetItemSearchResultInfo", itemKey, i)
+    G.LearnItemKey(r)
+    if r and r.buyoutAmount then
+      local key = r.itemLink and G.KeyFromLink(r.itemLink)
+      local theirs = r.itemKey and r.itemKey.itemSuffix or 0
+      local same
+      if suffix == 0 then same = not key or G.Suffix(key) == 0 -- copies with a suffix are something else
+      else same = key == S.key or (S.ahSuffix ~= nil and theirs == S.ahSuffix) end
+      if same then
+        local q = G.AuctionUnits(S.key, r.quantity)
+        rows[#rows + 1] = { unit = r.buyoutAmount / q, qty = q, mine = r.containsOwnerItem }
+      elseif not key and theirs == 0 then unread = unread + 1 end
+    elseif not r then unread = unread + 1 end
   end
-  if #rows == 0 and (G.Suffix(S.key) ~= 0 or G.IsGear(S.key)) and ((itemKey.itemSuffix or 0) ~= 0 or (itemKey.itemLevel or 0) ~= 0 or G.MoreResults(itemKey)) then return end
-  S:SetLive(rows)
+  return rows, n, unread
 end
-G:On("ITEM_SEARCH_RESULTS_UPDATED", onItemResults)
-G:On("ITEM_SEARCH_RESULTS_ADDED", onItemResults)
+
+-- Read what has come in for the picked item, and decide: price it, ask for more, or keep waiting.
+function S:ReadGear(itemKey, event)
+  local own = G.SearchKey(self.key)
+  local rows, n, unread = readGear(itemKey)
+  local has, full = call("HasSearchResults", own), call("HasFullItemSearchResults", own)
+  local state = ("%d rows, %d of them this item, %d unreadable, results %s, complete %s"):format(n, #rows, unread, tostring(has), tostring(full))
+  if event or state ~= self.seen then
+    self.seen = state
+    self:Trace((event and ("%s %s/%s/%s: "):format(event, tostring(itemKey.itemID), tostring(itemKey.itemLevel), tostring(itemKey.itemSuffix)) or "looked: ") .. state)
+  end
+  -- without an event these may be left over from an earlier search: give the new answer 2 seconds
+  local settled = event ~= nil or self.looks >= 4
+  if #rows > 0 then
+    if settled then self:SetLive(rows) end
+    return
+  end
+  -- Nothing under this name. That may be someone else's search, or only the first page.
+  local count = call("GetNumItemSearchResults", own) or 0
+  if self.more and count > self.more then self.more, self.idle = nil, 0 end -- the next page came
+  if full == false and count > 0 and settled then
+    if self.more or self.pages >= MAX_PAGES then return end
+    if call("IsThrottledMessageSystemReady") == false then return end
+    self.more, self.pages = count, self.pages + 1
+    self:Trace("asking for page " .. (self.pages + 1))
+    call("RequestMoreItemSearchResults", own)
+    return
+  end
+  -- "none listed" needs an answer to our own search, with every row readable
+  local answered = has or (has == nil and event ~= nil)
+  local ours = (itemKey.itemLevel or 0) == 0 and (itemKey.itemSuffix or 0) == 0
+  if answered and ours and unread == 0 and settled then self:SetLive({}) end
+end
+local function onItemResults(event)
+  return function(itemKey)
+    if S.state ~= "checking" or not itemKey or itemKey.itemID ~= G.BaseID(S.key) then return end
+    S:ReadGear(itemKey, event)
+  end
+end
+G:On("ITEM_SEARCH_RESULTS_UPDATED", onItemResults("results"))
+G:On("ITEM_SEARCH_RESULTS_ADDED", onItemResults("more results"))
+G:On("AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED", function() S:Trace("the auction house dropped a request") end)
+G:On("AUCTION_HOUSE_SHOW_ERROR", function(e) S:Trace("auction house error " .. tostring(e)) end)
 
 -- ---------------------------------------------------------------- posting
 function S:Deposit(duration)

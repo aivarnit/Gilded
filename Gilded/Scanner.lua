@@ -370,18 +370,29 @@ end
 --    steady prices.
 -- Row: { itemID, qty, cheapest, resale, profit, "scan", cost, maxBuy, refSrc, resaleNet,
 --        usual, nextListing, daysToSell, perDay, histDays, swing }
-local saved, savedOf -- unpacked once: this is asked for item by item, and there are thousands
+local function unpackRow(row)
+  local l = {}
+  for j = 1, #row, 2 do l[#l + 1] = { row[j], row[j + 1] } end
+  return l
+end
+-- One item's listings, without unpacking the whole saved scan (a tenth of a second or more).
+function S:ListingsOf(itemID)
+  if next(self.listings) then return self.listings[itemID] end
+  local row = G.db.cheap and G.db.cheap[itemID]
+  return row and unpackRow(row)
+end
+local saved, savedOf -- unpacked once
 function S:CurrentListings()
   local source = self.listings
   if not next(source) and G.db.cheap and next(G.db.cheap) then
     if savedOf == G.db.cheap then return saved end
     source = {}
-    saved, savedOf = source, G.db.cheap
-    for itemID, row in pairs(G.db.cheap) do
-      local l = {}
-      for j = 1, #row, 2 do l[#l + 1] = { row[j], row[j + 1] } end
-      source[itemID] = l
+    local of = G.db.cheap
+    for itemID, row in pairs(of) do
+      G.Breathe()
+      source[itemID] = unpackRow(row)
     end
+    saved, savedOf = source, of
   end
   return source
 end
