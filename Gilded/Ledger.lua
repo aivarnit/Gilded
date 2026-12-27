@@ -513,6 +513,33 @@ function L.BreakEven(r)
   return math.max(0, math.ceil((r.paid + r.lost - r.got) / r.left / (1 - (G.settings.ahCut or 0.05))))
 end
 
+-- What each piece really cost, lost deposits included: { [item key or name] = { paid, lost, unknown, t } }
+-- for the purchase the next sale of that item will count for. Reading the whole ledger takes a
+-- moment, so it's kept until the ledger changes.
+local costs
+G:Listen("LEDGER_UPDATED", function() costs = nil end)
+function L:Cost(key)
+  local ledger, posts = G.db.ledger, G.db.posts
+  if not costs or costs.ledger ~= ledger or costs.n ~= #ledger or costs.posts ~= posts then
+    local next, listed = {}, {}
+    for _, r in ipairs(self:Flips()) do -- oldest first
+      if r.left > 0 and not r.kept then
+        local c = { paid = r.paid / r.qty, lost = r.lost / r.qty, unknown = r.unknown, t = r.t }
+        local to = r.left > r.listed and next or listed
+        for _, k in ipairs({ r.item or false, r.name and r.name:lower() or false }) do
+          -- a plain id on a row with a longer name could be any "of the ..." version
+          local plain = k and k == r.item and G.Suffix(k) == 0 and select(2, G.ItemName(k))
+          if k and not to[k] and not (plain and r.name and plain:lower() ~= r.name:lower()) then to[k] = c end
+        end
+      end
+    end
+    costs = { ledger = ledger, n = #ledger, posts = posts, next = next, listed = listed }
+  end
+  local name = select(2, G.ItemName(key))
+  name = name and name:lower() or key
+  return costs.next[key] or costs.next[name] or costs.listed[key] or costs.listed[name]
+end
+
 function L.FlipStatus(r)
   if r.kept then return "Kept" end
   if r.left == 0 then return r.vendor and "Sold (vendor)" or "Sold" end

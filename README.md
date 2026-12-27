@@ -93,7 +93,8 @@ Shopping       Mats you still need (it counts what's in your bags and bank).
 Sell           What you can auction from your bags, with a suggested price and the
                reason for it: 1c under the cheapest, its usual price, or what a gear
                name is worth. It ignores a few bargains, never undercuts you, and
-               won't suggest less than you paid. Click an item to check what's listed
+               won't suggest less than your break-even price: what you paid plus lost
+               deposits and the AH cut. Click an item to check what's listed
                right now, see the deposit for 2h, 8h and 24h and how many are ahead
                of you, then click Post. One click posts one listing; posting at a
                loss takes a second click.
@@ -103,8 +104,9 @@ Ledger         Everything you bought and sold: AH sales (after the cut), AH
                today, 7 days, 30 days and all time, plus profit by item. It has a
                CSV export. Click "Transactions" to switch to "Flips": one row for
                each auction house purchase, with what you paid, deposits lost on
-               listings that expired or were cancelled, the AH cut, what you got and
-               the profit. Hover one for the price that breaks even. Right-click
+               listings that expired or were cancelled, the price that breaks even
+               (it covers all that and the AH cut), what you got and the profit.
+               Hover one for details. Right-click
                something you kept or used to take it off the list. In
                "Transactions", Shift+right-click removes a wrong entry. AH sales and buys are read from the mail Blizzard sends
                you. Open your mailbox and it books them automatically, even if

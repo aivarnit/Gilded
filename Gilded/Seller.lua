@@ -75,8 +75,8 @@ function S:Value(key)
 end
 
 -- listings = { {unit=, qty=, mine=}, ... }. Returns { price, why, ahead } or nil.
--- paid = the least you can take without losing money, before the AH cut.
-function S.Suggest(listings, value, valueWhy, paid, cut)
+-- cost = the least you can take without losing money, before the AH cut.
+function S.Suggest(listings, value, valueWhy, cost, cut)
   local list, total = {}, 0
   for _, l in ipairs(listings or {}) do list[#list + 1] = l; total = total + l.qty end
   table.sort(list, function(a, b) return a.unit < b.unit end)
@@ -102,8 +102,8 @@ function S.Suggest(listings, value, valueWhy, paid, cut)
   if not price and value then price, why = value, "none listed: " .. (valueWhy or "its usual price") end
   if not price then return nil end
   price = round(price)
-  local floor = paid and round(paid / (1 - cut), true)
-  if floor and price < floor then price, why = floor, "break-even: the market is below what you paid" end
+  local floor = cost and round(cost / (1 - cut), true)
+  if floor and price < floor then price, why = floor, "break-even: the market is below what it cost you" end
   local ahead = 0
   for _, l in ipairs(list) do if l.unit <= price and not l.mine then ahead = ahead + l.qty end end
   return { price = price, why = why, ahead = ahead, low = low and low.unit, raised = floor ~= nil and price == floor }
@@ -154,14 +154,18 @@ function S:Rows()
   local byItem, byName = ledgerPrices()
   local cut, rows = G.settings.ahCut or 0.05, {}
   for _, key in ipairs(order) do
-    local paid = paidFor(key, byItem, byName)
+    local paid, lost, unknown = paidFor(key, byItem, byName), 0, nil
+    local flip = G.Ledger:Cost(key)
+    if flip and flip.t >= time() - PAID_DAYS * 86400 then paid, lost, unknown = flip.paid, flip.lost, flip.unknown end
+    local cost = paid and paid + lost
     local value, valueWhy = self:Value(key)
     local listings = (self.key == key and self.live) or scanListings(key)
-    local sug = S.Suggest(listings, value, valueWhy, paid, cut)
+    local sug = S.Suggest(listings, value, valueWhy, cost, cut)
     local vendor = G.Vendor:Sell(key) or 0
     local net = sug and sug.price * (1 - cut)
-    rows[#rows + 1] = { itemID = key, count = counts[key], paid = paid, value = value, sug = sug, low = sug and sug.low,
-      price = sug and sug.price, net = net, profit = net and paid and net - paid or nil,
+    rows[#rows + 1] = { itemID = key, count = counts[key], paid = paid, lost = lost, unknown = unknown, cost = cost,
+      breakEven = cost and math.ceil(cost / (1 - cut)), value = value, sug = sug, low = sug and sug.low,
+      price = sug and sug.price, net = net, profit = net and cost and net - cost or nil,
       vendor = vendor, vendorBetter = vendor > 0 and (not net or net < vendor), total = net and net * counts[key] or 0 }
   end
   return rows
@@ -268,8 +272,8 @@ function S:Info()
   i.deposit = i.deposits[i.duration]
   if price and price > 0 then
     i.net = price * (1 - cut)
-    i.profit = row.paid and i.net - row.paid
-    i.loss = (row.paid and i.net < row.paid - 1) or (row.vendor > 0 and i.net < row.vendor)
+    i.profit = row.cost and i.net - row.cost
+    i.loss = (row.cost and i.net < row.cost - 1) or (row.vendor > 0 and i.net < row.vendor)
     i.ahead = 0
     for _, l in ipairs(self.live or scanListings(self.key)) do
       if l.unit <= price and not l.mine then i.ahead = i.ahead + l.qty end
