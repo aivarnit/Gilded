@@ -7,10 +7,12 @@ G = G or _G.Gilded
 local Q = {}
 G.Lister = Q
 
+local TRIES = 3  -- price checks before an item goes to the back of the line
 local STALE = 60 -- look again before posting on listings read longer ago than this many seconds
 local GREEN, RED, GRAY = "|cff33ff99", "|cffff5555", "|cff9d9d9d"
 
--- state: off | on | paused (you picked another item in the Sell tab) | done
+-- state: off | on | paused (you picked another item in the Sell tab)
+--   | stuck (the auction house gave no answer for the items that are left) | done
 Q.state = "off"
 
 -- ---------------------------------------------------------------- what to list
@@ -53,8 +55,8 @@ function Q:Plan()
     end
   end
   local out = {}
-  for _, row in ipairs(G.Seller:Rows()) do
-    local key = row.itemID
+  local counts, order = G.Seller:Counts()
+  for _, key in ipairs(order) do
     if not G.db.neverList[key] then
       local name = select(2, G.ItemName(key))
       -- its "of the ..." name may not have loaded: the plain name would mean another item
@@ -64,7 +66,7 @@ function Q:Plan()
       -- mats bought from the shopping list are for crafting
       if G.db.shopping[key] or (paid and paid.shop) then bought = 0 end
       local back = G.db.returned[key]
-      local qty = math.min(row.count, math.max(bought, back and back.n or 0))
+      local qty = math.min(counts[key], math.max(bought, back and back.n or 0))
       if qty > 0 then out[#out + 1] = { key = key, qty = qty } end
     end
   end
@@ -77,13 +79,14 @@ function Q:Start(byHand)
     if byHand then G:Print("open the auction house to list items.") end
     return
   end
-  self.held, self.order, self.retried, self.posted, self.net = {}, {}, {}, 0, 0
-  if #self:Plan() == 0 then
+  self.held, self.order, self.tries, self.posted, self.net, self.news = {}, {}, {}, 0, 0, nil
+  local plan = self:Plan()
+  if #plan == 0 then
     if byHand then G:Print("nothing to list: no items in your bags that you bought to resell or that came back unsold.") end
     return
   end
   self.state = "on"
-  self:Next()
+  self:Next(plan)
 end
 
 function Q:Stop()
@@ -94,29 +97,42 @@ function Q:Stop()
   self:Refresh()
 end
 
-function Q:Left()
-  local n = 0
-  for _, p in ipairs(self:Plan()) do if not self.held[p.key] then n = n + 1 end end
-  return n
-end
+-- Working through items, or waiting for a click that may come any moment.
+function Q:Busy() return self.state == "on" and time() - (self.active or 0) < 60 end
 
 function Q:Hold(key, why)
   if not self.held[key] then self.order[#self.order + 1] = key end
+  if why ~= "skipped" and why ~= "never list" then
+    self.news = "Left out " .. G.ItemName(key) .. ": " .. why .. "."
+    G:Print("not listing " .. G.ItemName(key) .. ": " .. why .. ".")
+  end
   self.held[key] = why
 end
 
 -- Pick the next item and look up what's listed.
-function Q:Next()
-  local pick
-  for _, p in ipairs(self:Plan()) do if not self.held[p.key] then pick = p break end end
+function Q:Next(plan)
+  local pick, late, left = nil, nil, 0
+  for _, p in ipairs(plan or self:Plan()) do
+    if not self.held[p.key] then
+      left = left + 1
+      if (self.tries[p.key] or 0) >= TRIES then late = late or p else pick = pick or p end
+    end
+  end
   self.turn = (self.turn or 0) + 1
+  self.active = time()
+  if late and not pick then
+    self.state, self.key, self.left = "stuck", late.key, left
+    G.Seller:Clear()
+    self:Refresh()
+    return
+  end
   if not pick then
     self.state, self.key = "done", nil
     G.Seller:Clear()
     self:Refresh()
     return
   end
-  self.state, self.key, self.left = "on", pick.key, self:Left()
+  self.state, self.key, self.left = "on", pick.key, left
   self:Look(pick.qty)
 end
 
@@ -132,7 +148,8 @@ function Q:Look(qty)
     G.Seller:Select(Q.key)
     if G.Seller.commodity then G.Seller:SetQty(qty) end
   end
-  go()
+  -- a named piece is priced by its name, which may still have to be learned
+  if G.Suffix(self.key) ~= 0 then G.Names:Prepare(go) else go() end
   self:Refresh()
 end
 
@@ -142,7 +159,6 @@ function Q:Problem()
   local i = S:Info()
   if not i then return "not in your bags any more" end
   if S.edited then return end -- your price, your call
-  if not S.live then return "couldn't check what's listed now" end
   if not S.price or S.price <= 0 then return "no price known" end
   if i.row.vendorBetter then return "a vendor pays more" end
   if i.deposit and i.deposit > GetMoney() then return "not enough gold for the deposit" end
@@ -159,8 +175,9 @@ local function follow()
       Q.turn = Q.turn + 1
     elseif not S.key then return Q:Next()
     elseif S.state == "ready" then
-      if not S.live and not S.edited and not Q.retried[Q.key] then
-        Q.retried[Q.key] = true
+      -- no answer: ask again, and after a few times do the others first
+      if not S.live and not S.edited then
+        Q.tries[Q.key] = (Q.tries[Q.key] or 0) + 1
         return Q:Next()
       end
       local why = Q:Problem()
@@ -188,14 +205,16 @@ end
 function Q:Click()
   local S = G.Seller
   if self.state == "done" then return self:Stop() end
-  if self.state == "paused" then return self:Next() end
+  self.active = time()
+  if self.state == "stuck" then self.tries = {} end
+  if self.state == "paused" or self.state == "stuck" then return self:Next() end
   if self.state ~= "on" or self.waiting or S.key ~= self.key then return end
   if S.state == "ready" and not S.edited and time() - (S.liveAt or 0) > STALE then return self:Next() end
   S:Post()
 end
 
 function Q:Skip(never)
-  if self.state ~= "on" or not self.key or G.Seller.state == "posting" or G.Seller.state == "posted" then return end
+  if (self.state ~= "on" and self.state ~= "stuck") or not self.key or G.Seller.state == "posting" or G.Seller.state == "posted" then return end
   if never then self:Never(self.key, true) end
   self:Hold(self.key, never and "never list" or "skipped")
   self:Next()
@@ -282,12 +301,18 @@ function Q:Refresh()
     f:Show()
   end
   f.dur.Refresh()
-  f.skip:SetEnabled(self.state == "on" and S.state ~= "posting" and S.state ~= "posted")
+  f.skip:SetEnabled((self.state == "on" or self.state == "stuck") and S.state ~= "posting" and S.state ~= "posted")
   if self.state == "done" then
     f.title:SetText(self.posted > 0 and ("%sListed %d|r, about %s if it all sells."):format(GREEN, self.posted, G.Money(self.net)) or "Nothing listed.")
     f.price:SetText(#self.order > 0 and (#self.order .. " not listed. Hover here to see why.") or "")
     f.note:SetText(#self.order > 0 and (GRAY .. "You can still list them in Gilded's Sell tab.|r") or "")
     f.post:SetText("Close"); f.post:SetEnabled(true)
+    return
+  elseif self.state == "stuck" then
+    f.title:SetText(G.UI.itemCell(self.key) .. GRAY .. ("  (%d %s to go)|r"):format(self.left, self.left == 1 and "item" or "items"))
+    f.price:SetText(RED .. "The auction house didn't answer, so there's no price to go by yet.|r")
+    f.note:SetText(G.Scanner.scanning and "The full scan may be keeping it busy. Try again when it's done." or "Try again in a moment.")
+    f.post:SetText("Try again"); f.post:SetEnabled(true)
     return
   elseif self.state == "paused" then
     f.title:SetText("Listing paused")
@@ -308,8 +333,8 @@ function Q:Refresh()
     if i.deposit then text = text .. GRAY .. "   Deposit " .. G.MoneyShort(i.deposit) .. "|r" end
     f.note:SetText(S.message or i.problem or text)
   else
-    f.price:SetText(GRAY .. (i and i.problem or "Checking what's listed now...") .. "|r")
-    f.note:SetText("")
+    f.price:SetText(GRAY .. (i and i.problem or "Checking what's listed now...") .. ((self.tries[self.key] or 0) > 0 and (" (try %d of %d)"):format(self.tries[self.key] + 1, TRIES) or "") .. "|r")
+    f.note:SetText(self.news and (GRAY .. self.news .. "|r") or "")
   end
   f.post:SetText(S.state == "posting" and "Posting..." or S.state == "posted" and "Listed" or not checked and "Checking..."
     or S:ButtonText() == "Post" and "List" or S:ButtonText())

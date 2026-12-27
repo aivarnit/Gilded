@@ -248,6 +248,7 @@ function P:AutoMatch(seen)
   for id, h in pairs(s.houses) do
     local n, agree = 0, 0
     for itemID, row in pairs(h.items or {}) do
+      G.Breathe(0.2)
       local mine = seen[itemID]
       if mine and row[1] and row[1] > 0 then
         n = n + 1
@@ -370,6 +371,7 @@ function P:StoreScan(byItem, scanTime)
   local day = G.Day(scanTime)
   local n = 0
   for itemID, listings in pairs(byItem) do
+    G.Breathe(1 + #listings / 4)
     local min, market, qty = P.Stats(listings)
     if min then
       prices[itemID] = { min, market, qty, scanTime }

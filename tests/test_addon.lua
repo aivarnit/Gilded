@@ -2460,7 +2460,57 @@ do
   -- no answer to the price check: tried twice, then left alone
   setup(); G.db.ledger = { bought(43002, "Ring", 1, 4000) }; G:Fire("LEDGER_UPDATED")
   Q:Start(); MOCK.flush(6)
-  check("queue: never lists on an unchecked price", Q.state == "done" and #posts == 0 and Q.held[43002] == "couldn't check what's listed now", Q.state)
+  check("queue: no answer after 3 tries keeps the item and says so", Q.state == "stuck" and Q.key == 43002 and #posts == 0
+    and Q.frame.price:GetText():find("didn't answer") and Q.frame.post:GetText() == "Try again" and not Q:Busy(), Q.state)
+  Q:Click(); settle()
+  check("queue: try again", Q.state == "on" and S.state == "ready" and #posts == 0)
+  Q:Stop()
+  -- one that gets no answer doesn't hold up the others, and comes back after them
+  setup(); G.db.ledger = { bought(43002, "Ring", 1, 4000), bought(43003, "Wool", 10, 1000) }; G:Fire("LEDGER_UPDATED")
+  Q:Start(); Q.tries[43002] = 3; Q:Next(); settle()
+  check("queue: does the others first", Q.key == 43003 and S.state == "ready", Q.key)
+  Q:Click(); accept(); MOCK.flush(1)
+  check("queue: then comes back to it", Q.state == "stuck" and Q.key == 43002 and #posts == 1, Q.state)
+  -- plain gear: the AH only finds it with the search that ignores item level
+  local instant = G.IsGear
+  G.IsGear = function(key) return G.BaseID(key) == 43002 end
+  Q:Click(); MOCK.flush(1)
+  check("queue: gear uses the sell search", MOCK.calls[#MOCK.calls] == "sellsearch:43002", MOCK.calls[#MOCK.calls])
+  MOCK.itemResults[43002] = { { auctionID = 8, buyoutAmount = 100, quantity = 1, itemLink = "|cff1eff00|Hitem:43002:0:0:0:0:0:-3:1:60|h[Ring of the Bear]|h|r" }, { auctionID = 9, buyoutAmount = 6000, quantity = 1 } }
+  settle()
+  check("queue: other suffixes of it don't count", S.price == 5999, S.price)
+  G.IsGear = instant
+  MOCK.itemResults[43002] = { { auctionID = 2, buyoutAmount = 5000, quantity = 1 } }
+  Q:Stop()
+  -- the full scan waits for the queue
+  setup(); Q:Start(); settle()
+  G.settings.autoScan, G.db.lastScan = true, 0
+  local function scans() local n = 0; for _, c in ipairs(MOCK.calls) do if c == "replicate" then n = n + 1 end end return n end
+  local before = scans()
+  MOCK.fire("AUCTION_HOUSE_SHOW"); MOCK.flush(1)
+  check("scan: waits while you're listing", scans() == before and Q:Busy())
+  Q:Stop(); MOCK.flush(2)
+  check("scan: starts when the queue is closed", scans() == before + 1, scans() - before)
+  -- closing the AH takes the list away: nothing is stored
+  local stored = G.db.cheap
+  MOCK.replicate = {}
+  for n = 1, 4000 do MOCK.replicate[n] = { name = "Wool", count = 1, buyout = 100, id = 43003 } end
+  G.Scanner:Process()
+  G.Scanner.ahOpen, MOCK.replicate = false, {}
+  MOCK.flush(1)
+  check("scan: half a scan is dropped", G.db.cheap == stored and not G.Scanner.scanning and not G.Scanner.processing, G.Scanner.status)
+  G.Scanner.ahOpen, G.settings.autoScan = true, false
+  -- jobs hand the frame back, and an error in one is reported
+  local n, ended = 0, nil
+  G.Spread("t", function() for _ = 1, 4000 do n = n + 1; G.Breathe() end return "x" end, function(ok, r) ended = ok and r end)
+  check("job: first slice only", n == 1500 and not ended, n)
+  MOCK.flush(0)
+  check("job: finishes", n == 4000 and ended == "x")
+  G.errors = {}
+  G.Spread("t", function() error("oops") end, function(ok) ended = ok end)
+  check("job: errors are reported", ended == false and #G.errors == 1)
+  G.errors = {}
+  setup(); G.db.ledger = { bought(43002, "Ring", 1, 4000) }; G:Fire("LEDGER_UPDATED")
   -- can't pay the deposit
   Q:Start(); MOCK.money = 10; settle()
   check("queue: no gold for the deposit", Q.held[43002] == "not enough gold for the deposit")

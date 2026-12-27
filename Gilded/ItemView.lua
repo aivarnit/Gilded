@@ -643,7 +643,7 @@ local function readItems(itemKey, want)
     if r and r.buyoutAmount and G.ResultMatches(r, want) then
       local q = G.AuctionUnits(want or itemKey.itemID, r.quantity)
       rows[#rows + 1] = { unit = r.buyoutAmount / q, qty = q, band = r.timeLeft, mine = r.containsOwnerItem,
-        auctionID = r.auctionID }
+        auctionID = r.auctionID, key = r.itemLink and G.KeyFromLink(r.itemLink) }
     end
   end
   return rows
