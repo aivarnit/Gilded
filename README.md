@@ -41,9 +41,13 @@ updating by themselves, use the app instead:
 **"Windows protected your PC"?** The app isn't code-signed (signing certificates cost money),
 so Windows SmartScreen warns about any new unsigned app. Click **More info → Run anyway**.
 Every release is built by GitHub Actions straight from this source code. The release lists
-the SHA-256 of each file so you can check your download. Some antivirus engines flag new
-unsigned apps by reputation alone. If you'd rather not run an exe, the addon zip works on
-its own (see below).
+the SHA-256 of each file so you can check your download.
+
+**Antivirus says it's a virus?** Don't allow it straight away. First check that your file is
+the real one: `Get-FileHash Gilded.exe` in PowerShell must match `SHA256SUMS.txt` in the
+release. If it doesn't, delete the file. If it does, please open an issue with the name of the
+threat, so the false alarm can be reported. The addon zip works on its own without the exe
+(see below).
 
 **Playing on a second PC?** Prices and history come with the download. Your ledger, settings and
 shopping list are yours alone: copy `WTF\Account\<account>\SavedVariables\Gilded.lua` across

@@ -1,0 +1,42 @@
+# temporary: which builds does Defender flag, and by what name? Removed before review.
+name: tmp-defender
+on:
+  push:
+    branches: ["claude/project-thread-lnsavp"]
+jobs:
+  scan:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        build: [release-1.12.1, test-af8c88f]
+    env:
+      GOPROXY: direct
+      GOSUMDB: "off"
+      CGO_ENABLED: "0"
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: actions/setup-go@v5
+        with: { go-version: "1.27.5" }
+      - name: Get the exe
+        shell: bash
+        run: |
+          mkdir out
+          if [ "${{ matrix.build }}" = release-1.12.1 ]; then
+            gh release download v1.12.1 -p Gilded.exe -D out
+          else
+            git fetch origin claude/project-thread-c1xuh0
+            git worktree add ../old af8c88f
+            (cd ../old && go build -trimpath -ldflags "-H windowsgui -s -w -X main.version=1.12.1" -o "$GITHUB_WORKSPACE/out/Gilded.exe" ./app)
+          fi
+      - name: Turn on live protection as on a home PC
+        run: |
+          Get-MpPreference | Select-Object ExclusionPath, DisableRealtimeMonitoring, DisableBehaviorMonitoring | Format-List
+          (Get-MpPreference).ExclusionPath | ForEach-Object { if ($_) { Remove-MpPreference -ExclusionPath $_ } }
+          Set-MpPreference -DisableRealtimeMonitoring $false -DisableBehaviorMonitoring $false -SubmitSamplesConsent NeverSend
+          Start-Sleep 10
+          Get-MpComputerStatus | Select-Object RealTimeProtectionEnabled, BehaviorMonitorEnabled, AMRunningMode | Format-List
+      - name: Check
+        run: ./tests/windows_check.ps1 out/Gilded.exe

@@ -12,7 +12,6 @@ import (
 	"unsafe"
 
 	"github.com/energye/systray"
-	webview2 "github.com/jchv/go-webview2"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 )
@@ -21,15 +20,15 @@ import (
 var iconICO []byte
 
 var (
-	user32              = windows.NewLazySystemDLL("user32.dll")
-	procSetForeground   = user32.NewProc("SetForegroundWindow")
-	procShowWindow      = user32.NewProc("ShowWindow")
-	procMessageBoxW     = user32.NewProc("MessageBoxW")
-	shell32             = windows.NewLazySystemDLL("shell32.dll")
-	procShellExecuteW   = shell32.NewProc("ShellExecuteW")
-	instanceMutex       windows.Handle
-	windowMu            sync.Mutex
-	currentWindow       webview2.WebView
+	user32            = windows.NewLazySystemDLL("user32.dll")
+	procSetForeground = user32.NewProc("SetForegroundWindow")
+	procShowWindow    = user32.NewProc("ShowWindow")
+	procMessageBoxW   = user32.NewProc("MessageBoxW")
+	shell32           = windows.NewLazySystemDLL("shell32.dll")
+	procShellExecuteW = shell32.NewProc("ShellExecuteW")
+	instanceMutex     windows.Handle
+	windowMu          sync.Mutex
+	currentWindow     *appWindow
 )
 
 const runKey = `Software\Microsoft\Windows\CurrentVersion\Run`
@@ -86,7 +85,7 @@ func fatal(msg string) {
 func showWindow(app *App) {
 	windowMu.Lock()
 	if currentWindow != nil {
-		hwnd := uintptr(currentWindow.Window())
+		hwnd := currentWindow.hwnd
 		windowMu.Unlock()
 		_, _, _ = procShowWindow.Call(hwnd, 9) // SW_RESTORE
 		_, _, _ = procSetForeground.Call(hwnd)
@@ -98,25 +97,16 @@ func showWindow(app *App) {
 		runtime.LockOSThread()
 		defer runtime.UnlockOSThread()
 		dataDir := filepath.Join(os.Getenv("LOCALAPPDATA"), "Gilded", "WebView2")
-		w := webview2.NewWithOptions(webview2.WebViewOptions{
-			Debug:     false,
-			AutoFocus: true,
-			DataPath:  dataDir,
-			WindowOptions: webview2.WindowOptions{
-				Title: "Gilded", Width: 820, Height: 680, IconId: 2, Center: true,
-			},
-		})
-		if w == nil {
+		w, err := openWindow("Gilded", app.URL(), dataDir, 820, 680, point{640, 560})
+		if err != nil {
 			// WebView2 runtime missing (very old Windows 10): use the default browser instead
-			log.Print("WebView2 unavailable, opening in browser")
+			log.Printf("no window (%v), opening in browser", err)
 			openPath(app.URL())
 			return
 		}
 		windowMu.Lock()
 		currentWindow = w
 		windowMu.Unlock()
-		w.SetSize(640, 560, webview2.HintMin)
-		w.Navigate(app.URL())
 		w.Run() // returns when the window is closed
 		windowMu.Lock()
 		currentWindow = nil
@@ -129,7 +119,7 @@ func closeWindow() {
 	w := currentWindow
 	windowMu.Unlock()
 	if w != nil {
-		w.Destroy() // posts WM_CLOSE to the window's own thread
+		w.Close() // the window's own thread does the closing
 	}
 }
 
@@ -171,4 +161,3 @@ func runShell(app *App, show bool) {
 		os.Exit(0)
 	})
 }
-
