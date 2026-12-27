@@ -318,3 +318,18 @@ func TestHistory(t *testing.T) {
 		t.Fatal("lastDays")
 	}
 }
+
+func TestHouseNames(t *testing.T) {
+	app := NewApp(LoadConfig(t.TempDir()))
+	st := app.Status()
+	if len(st.Houses) != 12 || st.Houses[0].Name != "US PvP Alliance" {
+		t.Errorf("houses before the first download: %+v", st.Houses)
+	}
+	f := sampleFeed()
+	f.Houses["999"] = FeedHouse{Name: "New House"}
+	app.setHouses(f)
+	st = app.Status()
+	if len(st.Houses) != 3 || st.Houses[0].Name != "US PvP Alliance" || st.Houses[1].Name != "US PvE Alliance" || st.Houses[1].Items != 1 || st.Houses[2].Name != "New House" {
+		t.Errorf("houses from the feed: %+v", st.Houses)
+	}
+}

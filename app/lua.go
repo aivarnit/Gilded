@@ -66,7 +66,7 @@ func WriteSyncData(f *Feed, house, path string) error {
 			continue
 		}
 		h := f.Houses[hid]
-		p("    [%s] = { name = %s, items = {\n", hid, luaStr(h.Name))
+		p("    [%s] = { name = %s, items = {\n", hid, luaStr(houseName(f.Region, hid, h.Name)))
 		for _, id := range sortedKeys(h.Items) {
 			if !isNumericKey(id) {
 				continue

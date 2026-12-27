@@ -8,8 +8,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -170,14 +168,17 @@ func (a *App) syncDataIsOurs() bool {
 
 func (a *App) setHouses(f *Feed) {
 	var hs []HouseInfo
-	for id, h := range f.Houses {
-		hs = append(hs, HouseInfo{ID: id, Name: h.Name, Items: len(h.Items)})
+	for _, h := range defaultHouses(f.Region) { // known ones first, grouped by ruleset
+		if fh, ok := f.Houses[h.ID]; ok {
+			h.Items = len(fh.Items)
+			hs = append(hs, h)
+		}
 	}
-	sort.Slice(hs, func(i, j int) bool {
-		x, _ := strconv.Atoi(hs[i].ID)
-		y, _ := strconv.Atoi(hs[j].ID)
-		return x < y
-	})
+	for _, id := range sortedKeys(f.Houses) {
+		if h := f.Houses[id]; houseName(f.Region, id, "") == "" {
+			hs = append(hs, HouseInfo{ID: id, Name: h.Name, Items: len(h.Items)})
+		}
+	}
 	a.mu.Lock()
 	a.houses = hs
 	a.mu.Unlock()
@@ -283,6 +284,9 @@ func (a *App) Status() Status {
 		IntervalMinutes: a.cfg.IntervalMinutes, AutoUpdateAddon: a.cfg.AutoUpdateAddon,
 		StartWithWindows: a.cfg.StartWithWindows, CanAutostart: autostartSupported(),
 		FeedURL: a.cfg.FeedURL(), Now: time.Now().Unix(),
+	}
+	if len(st.Houses) == 0 { // nothing downloaded since the app started
+		st.Houses = defaultHouses(a.cfg.Region)
 	}
 	if wow != "" {
 		st.AddonInstalled = InstalledAddonVersion(AddonsDir(wow))

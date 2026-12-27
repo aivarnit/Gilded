@@ -45,62 +45,177 @@ function P:HouseIDs()
   return ids
 end
 
+-- Forever has one auction house per region, ruleset and side. Blizzard's data calls four of them
+-- plain "Alliance Auction House", so name them here. Ids: Erorus on Blizzard's API forum
+-- (us.forums.blizzard.com/en/blizzard/t/60822). Hardcore (112, 115, 118) isn't in the data yet.
+local HOUSES = {} -- [id] = { ruleset, side }
+local IDS = {     -- [ruleset] = { Alliance, Horde, Blackwater }
+  ["PvP"] = { 110, 113, 116 }, ["PvE"] = { 111, 114, 117 }, ["Hardcore"] = { 112, 115, 118 },
+  ["RP"] = { 119, 120, 121 }, ["RP-PvP"] = { 123, 124, 125 },
+}
+local SIDES = { "Alliance", "Horde", "Blackwater" }
+for ruleset, ids in pairs(IDS) do
+  for i, id in ipairs(ids) do HOUSES[id] = { ruleset, SIDES[i] } end
+end
+
 function P:HouseName(id)
-  local s = sync()
+  local s, known = sync(), HOUSES[id]
   local h = s and s.houses and s.houses[id]
-  if not h then return "house " .. tostring(id) end
-  return (h.name or "House") .. " (#" .. id .. ")"
+  local name = h and h.name
+  -- newer feeds already say "US PvP Alliance"; older ones only "Alliance Auction House"
+  if known and not (name and name:find(known[1] .. " " .. known[2], 1, true)) then name = known[1] .. " " .. known[2] end
+  return (name or "House") .. " (#" .. tostring(id) .. ")"
+end
+
+-- This character's own auction house, from the game itself: ruleset + faction. nil if the client
+-- can't say. Asked every time, because the rules may not be ready right at login.
+function P:DetectHouse()
+  local rules, R = C_GameRules and C_GameRules.IsGameRuleActive, Enum and Enum.GameRule
+  if not (rules and R and R.PvPRuleset and R.RPRuleset and UnitFactionGroup) then return nil end
+  local function on(rule)
+    if not rule then return false end
+    local ok, active = pcall(rules, rule)
+    return ok and active
+  end
+  local pvp, rp = on(R.PvPRuleset), on(R.RPRuleset)
+  local ruleset = on(R.HardcoreRuleset) and "Hardcore" or (rp and (pvp and "RP-PvP" or "RP")) or (pvp and "PvP" or "PvE")
+  local side = UnitFactionGroup("player")
+  return (side == "Alliance" and IDS[ruleset][1]) or (side == "Horde" and IDS[ruleset][2]) or nil
+end
+
+-- The auction house this character trades on, whether or not we have data for it: picked in
+-- Settings, else recognized from its last scan (that's how Blackwater is found), else detected.
+function P:WantedHouse()
+  local c = G.cdb
+  if c.house and c.house ~= "auto" then return c.house end
+  return c.matchedHouse or self:DetectHouse()
 end
 
 function P:ActiveHouse()
   local s = sync()
   if not s or not s.houses then return nil end
-  local set = G.settings.house
-  if set ~= "auto" and s.houses[set] then return set end
-  local m = G.settings.matchedHouse
+  local want = self:WantedHouse()
+  -- known but not downloaded: no price is better than another auction house's price
+  if want then return s.houses[want] and want or nil end
+  local m = G.settings.matchedHouse -- from versions that kept one match for all characters
   if m and s.houses[m] then return m end
   local ids = self:HouseIDs()
   if #ids == 1 then return ids[1] end
   return nil -- unknown until you scan once in game (auto-match) or pick one in Settings
 end
 
--- After an in-game scan, find the sync house whose prices agree most with what you saw.
-function P:AutoMatch()
+-- Why there are no live prices, or nil if there are.
+function P:HouseProblem()
+  local s = sync()
+  if not s or not s.houses or self:ActiveHouse() then return nil end
+  local want = self:WantedHouse()
+  if not want then return "auction house not known yet: scan once, or pick it in Settings" end
+  return "no data for " .. self:HouseName(want) .. ": set Auction houses to All in the Gilded app"
+end
+
+-- ---------------------------------------------------------------- scan data per house
+-- Prices, history and sales in saved data belong to one auction house at a time (db.dataHouse).
+-- When a character uses another house, its data is put aside in db.otherHouses and swapped back
+-- later, so characters on different auction houses never mix prices.
+local PER_HOUSE = { "prices", "history", "sales", "cheap", "cheapTime", "syncHistoryTime" }
+function P:UseHouse(id)
+  local db, S = G.db, G.settings
+  if not id or db.dataHouse == id then return false end
+  if not db.dataHouse then
+    -- data from versions that didn't track this: it belongs to the house they were using
+    local old = (S.house ~= "auto" and S.house) or S.matchedHouse
+    if not old or old == id then db.dataHouse = id return false end
+    db.dataHouse = old
+  end
+  db.otherHouses = db.otherHouses or {}
+  local aside, mine = {}, db.otherHouses[id] or {}
+  for _, k in ipairs(PER_HOUSE) do aside[k], db[k] = db[k], mine[k] end
+  db.prices, db.history, db.sales = db.prices or {}, db.history or {}, db.sales or {}
+  db.otherHouses[db.dataHouse], db.otherHouses[id] = aside, nil
+  db.dataHouse = id
+  G.Scanner.listings, G.Scanner.listingsTime = {}, nil
+  self:PruneHistory()
+  return true
+end
+
+function P:FollowHouse()
+  if self:UseHouse(self:WantedHouse() or self:ActiveHouse()) then G:Fire("PRICES_UPDATED") end
+end
+
+-- The pick in Settings used to be shared by all characters, from a list where several houses had
+-- the same name. Keep it only where it fits the character.
+local function movePick()
+  local c, old = G.cdb, G.settings.house
+  if c.house then return end
+  local own = P:DetectHouse()
+  c.house = "auto"
+  if not old or old == "auto" or old == own then return end
+  local a, b = own and HOUSES[own], HOUSES[old]
+  if not own or (b and a[1] == b[1] and b[2] == "Blackwater") then c.house = old return end
+  G:Print(("Settings had %s as your auction house, but this character uses %s. Switched to that one."):format(P:HouseName(old), P:HouseName(own)))
+end
+
+-- ---------------------------------------------------------------- recognizing a scan
+-- Find the house whose prices agree most with what you just saw. seen = { [itemID] = lowest price },
+-- or nil for the prices stored in the last 3 hours. Neighbouring houses agree on up to 40% of
+-- prices by chance, so the winner needs a clear lead over the runner-up.
+local MIN_AGREE, MIN_LEAD = 0.3, 0.08
+function P:AutoMatch(seen)
   local s = sync()
   if not s or not s.houses then return end
-  -- old downloaded prices can't tell similar houses apart: keep a match that's already made
-  if G.settings.matchedHouse and s.houses[G.settings.matchedHouse] and (s.time or 0) < time() - 12 * 3600 then return end
-  local best, bestScore, bestN = nil, -1, 0
+  -- old downloaded prices can't tell similar houses apart: keep what's already known
+  if self:WantedHouse() and (s.time or 0) < time() - 12 * 3600 then return end
+  if not seen then
+    seen = {}
+    for itemID, row in pairs(G.db.prices) do
+      if row[1] and row[4] and row[4] > time() - 3 * 3600 then seen[itemID] = row[1] end
+    end
+  end
+  local best, bestScore, bestN, second, houses = nil, 0, 0, 0, 0
   for id, h in pairs(s.houses) do
     local n, agree = 0, 0
     for itemID, row in pairs(h.items or {}) do
-      local mine = G.db.prices[itemID]
-      if mine and mine[1] and row[1] and mine[4] and mine[4] > (time() - 3 * 3600) then
+      local mine = seen[itemID]
+      if mine and row[1] and row[1] > 0 then
         n = n + 1
-        local diff = math.abs(row[1] - mine[1]) / math.max(mine[1], 1)
-        if diff <= 0.10 then agree = agree + 1 end
+        if math.abs(row[1] - mine) / math.max(mine, 1) <= 0.10 then agree = agree + 1 end
       end
     end
     if n >= 20 then
+      houses = houses + 1
       local score = agree / n
-      if score > bestScore then best, bestScore, bestN = id, score, n end
+      if score > bestScore then best, bestScore, bestN, second = id, score, n, bestScore
+      elseif score > second then second = score end
     end
   end
-  if best and bestScore >= 0.3 then
-    local changed = G.settings.matchedHouse ~= best
-    G.settings.matchedHouse = best
-    if changed then
-      G:Print(("matched your auction house to %s (%d%% of %d items agree)."):format(self:HouseName(best), math.floor(bestScore * 100), bestN))
-      self:RecordSyncHistory()
+  if not best or bestScore < MIN_AGREE or bestScore - second < MIN_LEAD then return end
+  -- with nothing to compare against, even the wrong house can score this well
+  local own = self:DetectHouse()
+  if houses < 2 and own and own ~= best then return end
+  local c = G.cdb
+  if c.house and c.house ~= "auto" then
+    if c.house ~= best then
+      G:Print(("|cffff5555this scan looks like %s|r, but Settings says %s. Set it to Auto unless that's on purpose."):format(self:HouseName(best), self:HouseName(c.house)))
     end
+    return
+  end
+  local changed = (c.matchedHouse or own) ~= best
+  c.matchedHouse = best
+  self:FollowHouse()
+  if changed then
+    G:Print(("matched your auction house to %s (%d%% of %d items agree)."):format(self:HouseName(best), math.floor(bestScore * 100), bestN))
+    self:RecordSyncHistory()
   end
 end
 
 function P:ReportHouse()
+  local own = self:DetectHouse()
+  G:Print("this character's auction house: " .. (own and self:HouseName(own) or "the game doesn't say"))
   local ids = self:HouseIDs()
   if #ids == 0 then G:Print("no Gilded Sync data loaded. Prices come from your in-game scans only.") return end
   local active = self:ActiveHouse()
-  G:Print("sync data from " .. G.Ago(sync().time) .. "; active house: " .. (active and self:HouseName(active) or "|cffff5555not chosen yet|r (scan once in game, or pick one in Settings)"))
+  local why = G.cdb.house and G.cdb.house ~= "auto" and "picked in Settings" or G.cdb.matchedHouse and "matched by your scan" or "automatic"
+  G:Print("sync data from " .. G.Ago(sync().time) .. "; using: " .. (active and (self:HouseName(active) .. ", " .. why) or ("|cffff5555" .. self:HouseProblem() .. "|r")))
   for _, id in ipairs(ids) do
     local n = 0
     for _ in pairs(sync().houses[id].items) do n = n + 1 end
@@ -329,7 +444,10 @@ function P:RecordSyncHistory()
   end
   G.db.syncHistoryTime = s.time
 end
-G:On("PLAYER_LOGIN", function() C_Timer.After(5, function() P:RecordSyncHistory() end) end)
+-- a moment after login, once the game's ruleset can be read
+G:On("PLAYER_LOGIN", function()
+  C_Timer.After(5, function() movePick(); P:FollowHouse(); P:RecordSyncHistory() end)
+end)
 
 -- ---------------------------------------------------------------- sales speed
 -- How fast an item sells. Live feed: real counts from auction ids (bought + a few cancelled).

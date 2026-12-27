@@ -20,8 +20,8 @@ local DEFAULTS = {
   lastScanResult = nil, -- { t, auctions, items, note }
   minimap = { angle = 200, hide = false },
   settings = {
-    house = "auto",        -- "auto" or a Blizzard auction house id from the sync data
-    matchedHouse = nil,    -- set by auto-match after an in-game scan
+    house = "auto",        -- old, shared by all characters: now GildedCharDB.house (see Prices.lua)
+    matchedHouse = nil,    -- old: now GildedCharDB.matchedHouse
     source = "auto",       -- "auto" (freshest), "scan", "sync"
     ahCut = 0.05,          -- 5% faction AH, set 0.15 for a neutral (Blackwater) AH
     buyTolerance = 0.10,   -- shopping list: pay up to market +10%

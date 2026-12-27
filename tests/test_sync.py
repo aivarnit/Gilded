@@ -8,6 +8,7 @@ gs.CACHE_DIR = os.path.join(tmp, "cache")
 addon = os.path.join(tmp, "Gilded"); shutil.copytree(REPO / "Gilded", addon)
 calls = []
 class FakeAPI:
+    region = "us"
     def get(self, path, ns, params=None, if_modified_since=None):
         calls.append(path)
         if path == "/data/wow/ruleset/2/auctions/":
@@ -44,7 +45,8 @@ assert "[2996]=25" in lua, "recipe reagent vendor price"   # market: cheapest 25
 assert "[9999]={300,300,1,1,200,0,0}" in lua
 assert "[2570]={400,400,2,0,0,0,0}" in lua
 assert "[125]" not in lua, "empty house dropped"
-assert 'Alliance \\"Main\\"' in lua
+assert 'name = "US PvP Alliance"' in lua                       # our name, not Blizzard's
+assert gs.lua_str('Alliance "Main"') == '"Alliance \\"Main\\""'
 assert 'p="Tailoring"' in lua and "Enchant" not in lua
 # second run: unchanged commodities for 111 use cache (304) -> data still present
 calls.clear()
@@ -138,7 +140,7 @@ gs.CACHE_DIR = os.path.join(tmp, "cache_noindex")
 fp2 = os.path.join(tmp, "feed-noindex.json.gz")
 gs.build_feed(NoIndexAPI(), cfg, fp2)
 fn = json.load(gzip.open(fp2, "rt"))
-assert list(fn["houses"]) == ["111"] and fn["houses"]["111"]["name"] == "Alliance (Normal)", fn["houses"].keys()
+assert list(fn["houses"]) == ["111"] and fn["houses"]["111"]["name"] == "US PvE Alliance", fn["houses"].keys()
 assert fn["houses"]["111"]["items"]["2589"][0] == 7
 # ---------------------------------------------------------------- follow Blizzard's own links
 B = "https://us.api.blizzard.com"

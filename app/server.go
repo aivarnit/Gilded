@@ -115,6 +115,9 @@ func (a *App) Handler() http.Handler {
 		}
 		if in.Region != nil && (*in.Region == "us" || *in.Region == "eu") && *in.Region != a.cfg.Region {
 			a.cfg.Region, a.cfg.ETag, resync = *in.Region, "", true
+			a.mu.Lock()
+			a.houses = nil // the list belongs to the old region
+			a.mu.Unlock()
 		}
 		if in.House != nil && *in.House != a.cfg.House {
 			if *in.House == "all" {
