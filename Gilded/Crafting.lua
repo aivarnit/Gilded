@@ -14,6 +14,20 @@ local function store(prof, name, out, outQty, reagents)
   r.chars[G.CharKey()] = true
 end
 
+-- A recipe from the modern API's schematic: what it makes, how many on average, and the
+-- required reagents. out is nil for recipes that don't make an item (enchants).
+function C.FromSchematic(s)
+  local reagents = {}
+  for _, slot in ipairs(s.reagentSlotSchematics or {}) do
+    local basic = (not Enum or not Enum.CraftingReagentType) or slot.reagentType == Enum.CraftingReagentType.Basic
+    if basic and slot.required ~= false and slot.reagents and slot.reagents[1] and slot.reagents[1].itemID then
+      reagents[slot.reagents[1].itemID] = slot.quantityRequired or 1
+    end
+  end
+  return { name = s.name, out = s.outputItemID, reagents = reagents,
+    outQty = ((s.quantityMin or 1) + (s.quantityMax or s.quantityMin or 1)) / 2 }
+end
+
 -- Modern profession API (C_TradeSkillUI with schematics)
 local function scanModern()
   if not (C_TradeSkillUI and C_TradeSkillUI.GetAllRecipeIDs and C_TradeSkillUI.GetRecipeSchematic) then return false end
@@ -32,15 +46,8 @@ local function scanModern()
     if info and info.learned then
       local s = C_TradeSkillUI.GetRecipeSchematic(recipeID, false)
       if s and s.outputItemID then
-        local reagents = {}
-        for _, slot in ipairs(s.reagentSlotSchematics or {}) do
-          local basic = (not Enum or not Enum.CraftingReagentType) or slot.reagentType == Enum.CraftingReagentType.Basic
-          if basic and slot.required ~= false and slot.reagents and slot.reagents[1] and slot.reagents[1].itemID then
-            reagents[slot.reagents[1].itemID] = slot.quantityRequired or 1
-          end
-        end
-        local outQty = ((s.quantityMin or 1) + (s.quantityMax or s.quantityMin or 1)) / 2
-        store(prof, info.name or s.name or ("recipe " .. recipeID), s.outputItemID, outQty, reagents)
+        local r = C.FromSchematic(s)
+        store(prof, info.name or s.name or ("recipe " .. recipeID), r.out, r.outQty, r.reagents)
         n = n + 1
       end
     end

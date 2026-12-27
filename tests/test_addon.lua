@@ -203,6 +203,70 @@ local threadRow
 for _, r in ipairs(rows) do if r.itemID == 2320 then threadRow = r end end
 check("thread from vendor", threadRow and threadRow.src == "vendor")
 
+-- ---------------------------------------------------------------- cost and profit in the profession window
+do
+  local form = CreateFrame("Frame", nil, UIParent)
+  form.Reagents, form.OptionalReagents = CreateFrame("Frame"), CreateFrame("Frame")
+  form.OptionalReagents:Hide()
+  function form:Init(info)
+    self.currentRecipeInfo = info
+    self.recipeSchematic = info and MOCK.recipeDefs[info.recipeID].schematic
+  end
+  function form:GetRecipeInfo() return self.currentRecipeInfo end
+  ProfessionsFrame = { CraftingPage = { SchematicForm = form } }
+  MOCK.fire("ADDON_LOADED", "Blizzard_Professions")
+  local CP = G.CraftPanel
+  local function plain(fs) return (fs:GetText():gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")) end
+  local function anchorOf(f) local a; f.SetPoint = function(_, ...) a = { ... } end; return function() return a end end
+  local anchor = anchorOf(CP.frame)
+
+  form:Init({ recipeID = 102 })
+  check("panel shows craft cost", CP.frame:IsShown() and plain(CP.cost) == "To craft: " .. G.Coins(70), plain(CP.cost))
+  check("panel shows AH profit", CP.profit:IsShown() and plain(CP.profit) == "Profit: " .. G.Coins(310), plain(CP.profit))
+  check("panel sits under the reagents", anchor()[2] == form.Reagents and anchor()[3] == "BOTTOMLEFT")
+  CP.frame._scripts.OnEnter(CP.frame)
+
+  -- new prices redraw it; a loss has a minus sign
+  local saved = G.db.prices[2570]
+  G.db.prices[2570] = { 40, 40, 5, time() }
+  G:Fire("PRICES_UPDATED")
+  check("a loss is shown as one", plain(CP.profit) == "Profit: -" .. G.Coins(32), plain(CP.profit))
+  G.db.prices[2570] = nil
+  G:Fire("PRICES_UPDATED")
+  check("no AH price for the item", plain(CP.profit) == "Profit: no auction price", plain(CP.profit))
+  G.db.prices[2570] = saved
+
+  -- makes several: the profit covers the whole craft
+  local shirtDef = MOCK.recipeDefs[102].schematic
+  shirtDef.quantityMin, shirtDef.quantityMax = 2, 2
+  form:Init({ recipeID = 102 })
+  check("profit counts everything one craft makes", plain(CP.profit) == "Profit: " .. G.Coins(690), plain(CP.profit))
+  shirtDef.quantityMin, shirtDef.quantityMax = 1, 1
+
+  -- a reagent without a price: say so instead of a cost that is too low
+  MOCK.recipeDefs[103] = { schematic = { outputItemID = 2570, reagentSlotSchematics = {
+    { reagentType = 1, quantityRequired = 1, reagents = { { itemID = 2996 } } },
+    { reagentType = 1, quantityRequired = 1, reagents = { { itemID = 987654 } } } } } }
+  form:Init({ recipeID = 103 })
+  check("missing reagent price", plain(CP.cost) == "To craft: missing price" and plain(CP.profit) == "Profit: ?", plain(CP.cost) .. " / " .. plain(CP.profit))
+  CP.frame._scripts.OnEnter(CP.frame)
+
+  -- enchants make no item: cost only, beside the slot that takes the item
+  MOCK.recipeDefs[104] = { schematic = { reagentSlotSchematics = { { reagentType = 1, quantityRequired = 2, reagents = { { itemID = 2996 } } } } } }
+  form.enchantSlot = CreateFrame("Frame")
+  form.OptionalReagents:Show()
+  form:Init({ recipeID = 104 })
+  check("enchant shows cost only", plain(CP.cost) == "To craft: " .. G.Coins(120) and not CP.profit:IsShown(), plain(CP.cost))
+  check("enchant panel beside its slot", anchor()[2] == form.OptionalReagents and anchor()[3] == "TOPLEFT")
+
+  form:Init(nil)
+  check("nothing selected, nothing shown", not CP.frame:IsShown())
+  check("panel raised no errors", #G.errors == 0, G.errors[1])
+  MOCK.recipeDefs[103], MOCK.recipeDefs[104] = nil, nil
+  ProfessionsFrame = nil
+  CP.frame:Hide(); CP.form = nil
+end
+
 -- vendor auto-buy
 MOCK.fire("MERCHANT_SHOW")
 MOCK.calls = {}
