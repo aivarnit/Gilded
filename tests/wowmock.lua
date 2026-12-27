@@ -47,6 +47,7 @@ end
 -- items: MOCK.items[id] = { name, quality, sell, icon }
 C_Item = {
   GetItemInfo = function(id)
+    if MOCK.linkInfo and type(id) == "string" and id:find("^item:") then return MOCK.linkInfo(id) end
     local it = MOCK.items[id]
     if not it then return nil end
     return it.name, "link", it.quality or 1, 1, 1, "Trade", "Misc", it.stack or 20, "", "icon", it.sell or 0

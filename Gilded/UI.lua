@@ -1259,9 +1259,11 @@ UI.builders.names = function(page)
   function page:Refresh()
     local S, last = G.Scanner, G.db.lastScanResult
     local M = G.Names:Build()
-    status:SetText(GRAY .. (S.scanning and (S.status or "Scanning...") or ("Last scan: " .. (last and G.Ago(last.t) or "none")))
+    local _, from, when = G.Names.Listings()
+    status:SetText(GRAY .. (S.scanning and (S.status or "Scanning...") or from == "sync" and ("Listings downloaded " .. G.Ago(when) .. "; scan for the latest")
+      or ("Last scan: " .. (last and G.Ago(last.t) or "none")))
       .. ("   Learned %d names from %d pieces of gear"):format(M.names, M.pieces)
-      .. ((last and (last.noLink or 0) > 0) and (". %d auctions weren't loaded yet; the next scan reads more"):format(last.noLink) or "") .. "|r")
+      .. ((from == "scan" and last and (last.noLink or 0) > 0) and (". %d auctions weren't loaded yet; the next scan reads more"):format(last.noLink) or "") .. "|r")
     page.suffix:Refresh()
     local rows, hidden = G.Names:Deals()
     local shown = 0
@@ -1275,7 +1277,7 @@ UI.builders.names = function(page)
     if #rows > 0 then tip:Hide() return end
     list.pager:SetText("")
     local text
-    if M.names == 0 then text = "Gilded hasn't seen enough gear with suffixes (\"of the Bear\") yet. Open the auction house and let a scan finish; it learns more with every scan."
+    if M.names == 0 then text = "Gilded hasn't seen enough gear with suffixes (\"of the Bear\") yet. Run the Gilded app and type /reload, or open the auction house and let a scan finish."
     elseif hidden.unknown > 0 and hidden.conf == 0 and hidden.profit == 0 then text = "Still learning what these names are worth. Scan again on other days."
     elseif F.minConf == 3 and hidden.conf > 0 then text = "High price data needs 3 or more past days of the same item at about the same price. Keep scanning daily, or set Price data to \"medium+\" (riskier)."
     elseif hidden.nosales > 0 then text = "Sales speed isn't known yet for this gear. It comes from scans at least 2 hours apart in total, without a /reload between them. Set Sold/day to \"any\" to see these (riskier)."

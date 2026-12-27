@@ -498,6 +498,7 @@ def write_lua(path, ruleset, ruleset_name, houses, vendor, recipes, used_items, 
 #   low left empty when it equals market.
 HISTORY_DAYS = 30
 HISTORY_DAYS_BUNDLED = 14   # in the addon download, which carries every auction house
+HISTORY_DAYS_NAMED = 7      # the same for gear by name: there are three times as many
 SEED_PATH = os.path.join(HERE, "history-seed.json.gz")
 _B36 = "0123456789abcdefghijklmnopqrstuvwxyz"
 
@@ -648,7 +649,8 @@ def write_history_lua(path, history, keep=HISTORY_DAYS):
             # one function per house keeps each under Lua's limit on constants
             f.write(f"GildedHistoryData.houses[{int(hid)}] = (function() return {{\n")
             for item_id, text in sorted(h["items"].items(), key=lambda kv: int(kv[0])):
-                f.write(f'[{int(item_id)}]="{";".join(text.split(";")[-keep:])}",\n')
+                days = min(keep, HISTORY_DAYS_NAMED) if is_named(item_id) and keep < HISTORY_DAYS else keep
+                f.write(f'[{int(item_id)}]="{";".join(text.split(";")[-days:])}",\n')
             f.write("} end)()\n")
     os.replace(path + ".tmp", path)
 

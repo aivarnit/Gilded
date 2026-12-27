@@ -1068,6 +1068,13 @@ do
   check("Blackwater recognized", G.Prices:ActiveHouse() == 117 and db.prices[70001] == nil)
   G.Prices:AutoMatch(seen(1000, 40))
   check("and back home", G.Prices:ActiveHouse() == 111 and db.prices[70001][1] == 1000 and db.dataHouse == 111)
+  -- memory: named gear and history of other rulesets are let go, Blackwater's stays
+  houses[110].named, houses[111].named, houses[117].named = {}, {}, {}
+  _G.GildedHistoryData = { houses = { [110] = {}, [111] = {}, [117] = {} } }
+  G.Prices:DropOthers()
+  check("other rulesets' bulk is dropped", houses[110].named == nil and houses[111].named and houses[117].named
+    and _G.GildedHistoryData.houses[110] == nil and _G.GildedHistoryData.houses[111] and _G.GildedHistoryData.houses[117])
+  _G.GildedHistoryData = nil
   -- an alt on the Horde side
   local main = c
   G.cdb, side = {}, "Horde"
@@ -1087,6 +1094,61 @@ do
   C_GameRules, UnitFactionGroup, Enum.GameRule = nil, nil, nil
   for _, k in ipairs({ "prices", "history", "sales", "cheap", "cheapTime", "syncHistoryTime", "dataHouse", "otherHouses", "scansSorted" }) do db[k] = keep[k] end
   _G.GildedSyncData, c.house, c.matchedHouse, G.Scanner.listings = saved.sync, saved.house, saved.matched, saved.listings
+end
+-- BoE from the download alone: no scan, no names learned yet
+do
+  local db, N, S = G.db, G.Names, G.settings
+  local keep = {}
+  for _, k in ipairs({ "prices", "history", "sales", "cheap", "cheapTime", "suffixNames", "variantLinks", "itemNames" }) do keep[k] = db[k]; db[k] = nil end
+  db.prices, db.history, db.sales = {}, {}, {}
+  local saved = { sync = _G.GildedSyncData, hist = _G.GildedHistoryData, house = G.cdb.house, listings = G.Scanner.listings,
+                  source = S.source, names = S.names }
+  G.Scanner.listings, S.source = {}, "auto"
+  S.names = { maxPrice = 0, minProfit = 0.6, minConf = 1, minSales = 0, near = false, suffixes = {} }
+  local words = { [12754] = "of the Defender", [12718] = "of the Bear", [12719] = "of Spirit", [12720] = "of the Owl" }
+  local worth = { [12754] = 1, [12718] = 4, [12719] = 1, [12720] = 2 }
+  local today = G.Day()
+  local function b36(n) local d, s = "0123456789abcdefghijklmnopqrstuvwxyz", ""
+    while n > 0 do local r = n % 36; s = d:sub(r + 1, r + 1) .. s; n = (n - r) / 36 end; return s end
+  local named, hist, items = {}, {}, {}
+  for i = 1, 12 do
+    local base = 90000 + i
+    MOCK.items[base] = { name = "Test Cloak " .. i, sell = 100, stack = 1, quality = 2 }
+    for code, x in pairs(worth) do
+      local key, p = G.VariantKey(base, code), 10000 * i * x
+      named[key] = { p, p, 3, 0, 0, 0.5, 6, p + 100 }
+      hist[key] = b36(today - 3) .. "." .. b36(p) .. ".." .. b36(2) .. ";" .. b36(today - 2) .. "." .. b36(p) .. ".." .. b36(2) .. ";" .. b36(today - 1) .. "." .. b36(p) .. ".." .. b36(2)
+    end
+    items[base] = { 10000 * i, 10000 * i, 12, 0, 0, 1, 9 }
+  end
+  local deal = G.VariantKey(90005, 12718) -- usually 20g, one copy at 6g
+  named[deal] = { 60000, 60000, 4, 0, 0, 0.5, 6, 199000 }
+  -- the game turns a link with the code into the full name
+  MOCK.linkInfo = function(id)
+    local base, code = tostring(id):match("^item:(%d+)::::::::::::1:(%d+)$")
+    if not base then return nil end
+    return MOCK.items[tonumber(base)].name .. " " .. words[tonumber(code)], "link", 2, 1, 1, "Armor", "Cloth", 1, "", "icon", 100
+  end
+  G.cdb.house = 111
+  _G.GildedSyncData = { time = time() - 600, salesSince = time() - 90000, namedSince = time() - 90000, houses = { [111] = { name = "x", items = items, named = named } } }
+  _G.GildedHistoryData = { houses = { [111] = hist } }
+  N:LearnCodes()
+  check("codes get their names from the game", db.suffixNames[12754] == "of the Defender" and db.suffixNames[12718] == "of the Bear", db.suffixNames[12754])
+  local rows = N:Deals()
+  check("downloaded BoE deal without a scan", #rows == 1 and rows[1].key == deal and rows[1].cheapest == 60000 and rows[1].resale > 120000 and rows[1].resale < 199000, rows[1] and rows[1].resale)
+  check("with days of history behind it", rows[1] and rows[1].est.days == 3 and rows[1].est.agree == 3 and rows[1].conf >= 2, rows[1] and rows[1].conf)
+  check("sales and copies listed too", rows[1] and rows[1].sold == 6 and rows[1].listed == 4)
+  check("price of an exact name", G.Prices:Get(deal).min == 60000 and G.Prices:Get(90005).min == 50000 and G.Prices:Get(G.VariantKey(90005, 5)) == nil)
+  G.UI:Show("names")
+  check("tab draws from the download", select(2, N.Listings()) == "sync")
+  db.cheap, db.cheapTime = { [deal] = { 150000, 1 } }, time()
+  rows = N:Deals()
+  check("a newer scan of your own wins", select(2, N.Listings()) == "scan" and #rows == 0, #rows)
+  MOCK.linkInfo = nil
+  for _, k in ipairs({ "prices", "history", "sales", "cheap", "cheapTime", "suffixNames", "variantLinks", "itemNames" }) do db[k] = keep[k] end
+  _G.GildedSyncData, _G.GildedHistoryData, G.cdb.house, G.Scanner.listings, S.source, S.names = saved.sync, saved.hist, saved.house, saved.listings, saved.source, saved.names
+  for i = 1, 12 do MOCK.items[90000 + i] = nil end
+  G:Fire("PRICES_UPDATED")
 end
 -- short money
 check("short money: big gold", (G.MoneyShort(23996969):gsub("|T[^|]*|t", "")) == "2,400")
