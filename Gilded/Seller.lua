@@ -223,6 +223,7 @@ function S:PrintTrace()
 end
 
 local WAIT = 6       -- seconds without anything new before a check counts as unanswered
+local EARLY = 4       -- half seconds after which you needn't wait for the check any longer
 local LOOKS = 40     -- half seconds a check can take in all, when many pages keep coming
 local MAX_PAGES = 12 -- pages of results to go through for one item
 
@@ -243,7 +244,7 @@ function S:Select(key, offline)
     local ticket = self.ticket
     trace, self.traceOf = {}, G.ItemName(key)
     self.began = GetTime and GetTime() or 0
-    self.pages, self.idle, self.more, self.seen = 0, 0, nil, nil
+    self.pages, self.idle, self.more, self.seen, self.empty = 0, 0, nil, nil, nil
     -- the auction house's own number for this item's suffix, to know its rows by
     local loc = self:Find(key)
     local own = G.Suffix(key) ~= 0 and loc and call("GetItemKeyFromItem", loc)
@@ -255,6 +256,7 @@ function S:Select(key, offline)
       S.idle, S.looks = S.idle + 0.5, S.looks + 1
       if not S.commodity then S:ReadGear(G.SearchKey(key)) end
       if S.ticket ~= ticket or S.state ~= "checking" then return end
+      if S.looks == EARLY then changed() end
       if S.idle < WAIT and S.looks < LOOKS then return end
       S:Trace("gave up waiting")
       S.state, S.message = "ready", "Couldn't check live listings; this price is from the last ones known."
@@ -264,6 +266,17 @@ function S:Select(key, offline)
     for i = 1, LOOKS do C_Timer.After(i * 0.5, look) end
   end
   changed()
+end
+
+-- The check is slow, and there's a price from the last known listings: that can be used instead.
+function S:CanUseKnown()
+  return self.state == "checking" and (self.looks or 0) >= EARLY and (self.price or 0) > 0
+end
+function S:UseKnown()
+  if not self:CanUseKnown() then return end
+  self:Trace("listed without waiting")
+  self.state = "ready"
+  return true
 end
 
 function S:IsCommodity(key)
@@ -349,8 +362,12 @@ function S:ReadGear(itemKey, event)
     return
   end
   -- "none listed" needs an answer to our own search, with every row readable
-  local answered = has or (has == nil and event ~= nil)
   local ours = (itemKey.itemLevel or 0) == 0 and (itemKey.itemSuffix or 0) == 0
+  -- An event with no rows is an answer whatever HasSearchResults says: nobody else is selling it.
+  -- Under another key it may be for another search, so then see first if anything comes in 2 seconds.
+  if event and n == 0 and count == 0 then self.empty = true end
+  local empty = self.empty and count == 0 and (event == nil and settled or event ~= nil and ours)
+  local answered = has or empty or (has == nil and event ~= nil)
   if answered and ours and unread == 0 and settled then self:SetLive({}) end
 end
 local function onItemResults(event)

@@ -7,7 +7,7 @@ G = G or _G.Gilded
 local Q = {}
 G.Lister = Q
 
-local TRIES = 2  -- price checks before an item goes to the back of the line
+local TRIES = 2  -- price checks for an item with no known price, before it goes to the back of the line
 local STALE = 60 -- look again before posting on listings read longer ago than this many seconds
 local GREEN, RED, GRAY = "|cff33ff99", "|cffff5555", "|cff9d9d9d"
 
@@ -122,16 +122,8 @@ function Q:Next(plan)
   self.active = time()
   self.unchecked = nil
   if late and not pick then
-    -- no answer: offer the last known price instead, said clearly
     self.state, self.key, self.left = "stuck", late.key, left
-    if G.Seller:LastSeen(late.key) then
-      self.state, self.unchecked, self.waiting = "on", late.key, true
-      G.Seller:Select(late.key, true)
-      if G.Seller.commodity then G.Seller:SetQty(late.qty) end
-      self.waiting = nil
-      if self:Problem() then self.state, self.unchecked = "stuck", nil end
-    end
-    if self.state == "stuck" then G.Seller:Clear() end
+    G.Seller:Clear()
     self:Refresh()
     return
   end
@@ -152,7 +144,7 @@ function Q:Look(qty)
     if Q.turn ~= turn or Q.state ~= "on" then return end
     local ready = C_AuctionHouse.IsThrottledMessageSystemReady
     tries = tries + 1
-    if ready and not ready() and tries < 20 then C_Timer.After(0.3, go) return end
+    if ready and not ready() and tries < 7 then C_Timer.After(0.3, go) return end
     Q.waiting = nil
     G.Seller:Select(Q.key)
     if G.Seller.commodity then G.Seller:SetQty(qty) end
@@ -184,7 +176,8 @@ local function follow()
       Q.turn = Q.turn + 1
     elseif not S.key then return Q:Next()
     elseif S.state == "ready" then
-      -- no answer: ask again, and after a few times do the others first
+      -- no answer: offer the last known price, said clearly. Without one, ask again later.
+      if not S.live and not S.edited and not Q.unchecked and not Q:Problem() then Q.unchecked = Q.key end
       if not S.live and not S.edited and not Q.unchecked then
         Q.tries[Q.key] = (Q.tries[Q.key] or 0) + 1
         return Q:Next()
@@ -218,6 +211,10 @@ function Q:Click()
   if self.state == "stuck" then self.tries = {} end
   if self.state == "paused" or self.state == "stuck" then return self:Next() end
   if self.state ~= "on" or self.waiting or S.key ~= self.key then return end
+  if not self:Problem() and S:CanUseKnown() then
+    self.unchecked = self.key -- before the state changes, so it isn't taken for an unanswered check
+    S:UseKnown()
+  end
   if S.state == "ready" and not S.edited and not self.unchecked and time() - (S.liveAt or 0) > STALE then return self:Next() end
   S:Post()
 end
@@ -333,20 +330,28 @@ function Q:Refresh()
   local ours = not self.waiting and S.key == self.key
   local i = ours and S:Info()
   local checked = i and (S.state == "ready" or S.state == "confirm")
+  -- while it's checking, show the last known price; after 2 seconds it can be used
+  local known = i and S.state == "checking" and i.net and not self:Problem()
+  local early = known and S:CanUseKnown()
   f.title:SetText(G.UI.itemCell(self.key) .. (ours and (S.qty or 1) > 1 and (" x" .. S.qty) or "")
     .. GRAY .. ("  (%d %s to go)|r"):format(self.left, self.left == 1 and "item" or "items"))
-  if checked and i.net then
-    local seen = self.unchecked and not S.edited and S:LastSeen(self.key)
-    f.price:SetText(G.Money(S.price) .. " each" .. (seen and (RED .. " (not checked live, prices from " .. G.Ago(seen) .. ")|r") or "") .. GRAY .. ", " .. (S.edited and "your price" or i.row.sug and i.row.sug.why or "") .. "|r")
+  if (checked or known) and i.net then
+    local why, mark = S.edited and "your price" or i.row.sug and i.row.sug.why or "", ""
+    if (known or self.unchecked) and not S.edited then
+      local seen = S:LastSeen(self.key)
+      mark = (known and GRAY .. " (checking what's listed now" or RED .. " (not checked live") .. (seen and ", prices from " .. G.Ago(seen) or "") .. ")|r"
+      why = why:gsub("^none listed: ", "")
+    end
+    f.price:SetText(G.Money(S.price) .. " each" .. mark .. GRAY .. ", " .. why .. "|r")
     local text = "You'd get " .. G.Money(i.net * S.qty)
     if i.profit then text = text .. (i.profit >= 0 and GREEN .. " (profit " or RED .. " (loss ") .. G.MoneyShort(math.abs(i.profit * S.qty)) .. ")|r" end
     if i.deposit then text = text .. GRAY .. "   Deposit " .. G.MoneyShort(i.deposit) .. "|r" end
-    f.note:SetText(S.message or i.problem or text)
+    f.note:SetText(S.message or not known and i.problem or text)
   else
     f.price:SetText(GRAY .. (i and i.problem or "Checking what's listed now...") .. ((self.tries[self.key] or 0) > 0 and (" (try %d of %d)"):format(self.tries[self.key] + 1, TRIES) or "") .. "|r")
     f.note:SetText(self.news and (GRAY .. self.news .. "|r") or "")
   end
-  f.post:SetText(S.state == "posting" and "Posting..." or S.state == "posted" and "Listed" or not checked and "Checking..."
+  f.post:SetText(S.state == "posting" and "Posting..." or S.state == "posted" and "Listed" or early and "List now" or not checked and "Checking..."
     or S:ButtonText() == "Post" and (self.unchecked and "List anyway" or "List") or S:ButtonText())
-  f.post:SetEnabled(checked and not i.problem or false)
+  f.post:SetEnabled(early or checked and not i.problem or false)
 end

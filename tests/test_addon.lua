@@ -2461,6 +2461,15 @@ do
   setup(); G.db.ledger = { bought(43002, "Ring", 1, 4000) }; G:Fire("LEDGER_UPDATED")
   local cheap, results0 = G.db.cheap, MOCK.itemResults
   G.db.cheap, G.db.cheapTime, G.Scanner.listings, MOCK.itemResults = { [43002] = { 7000, 1 } }, MOCK.now - 3600, {}, {}
+  Q:Start(); MOCK.flush(1)
+  check("queue: known price shows at once, no click yet", S.state == "checking" and Q.frame.price:GetText():find("checking what's listed now, prices from 1h ago") and Q.frame.post:GetText() == "Checking...", Q.frame.price:GetText())
+  Q:Click()
+  check("queue: a click in the first moment does nothing", #posts == 0)
+  MOCK.flush(2)
+  check("queue: no need to wait after 2 seconds", S.state == "checking" and Q.frame.post:GetText() == "List now", Q.frame.post:GetText())
+  Q:Click()
+  check("queue: lists without waiting", #posts == 1 and posts[1].price == 6999 and S.state == "posting", S.state)
+  MOCK.fire("AUCTION_HOUSE_SHOW_ERROR", 1); Q:Stop(); posts = {}
   Q:Start(); MOCK.flush(20)
   check("queue: no answer: the last known price, clearly marked, still one click", Q.state == "on" and Q.unchecked == 43002 and S.price == 6999 and #posts == 0
     and Q.frame.price:GetText():find("not checked live, prices from 1h ago") and Q.frame.post:GetText() == "List anyway", Q.frame.price:GetText())
@@ -2533,6 +2542,10 @@ do
     MOCK.fire("ITEM_SEARCH_RESULTS_UPDATED", ev)
     check("suffix: unreadable rows are not 'none listed'", S.state == "checking")
     has = false
+    pick({}); MOCK.fire("ITEM_SEARCH_RESULTS_UPDATED", ev)
+    check("suffix: the only one on the market is a quick answer", S.state == "ready" and S.live and #S.live == 0, S.state)
+    pick({}); MOCK.fire("ITEM_SEARCH_RESULTS_UPDATED", evOther); MOCK.flush(3)
+    check("suffix: also when the event names another key", S.state == "ready" and S.live and #S.live == 0, S.state)
     pick({}); MOCK.flush(20)
     check("suffix: no answer at all", S.state == "ready" and not S.live)
     local lines = #MOCK.chat
