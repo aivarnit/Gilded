@@ -63,6 +63,7 @@ G:On("AUCTION_HOUSE_AUCTION_CREATED", function()
   posting = nil
   if not p or time() - p.t > 10 then return end
   table.insert(G.db.posts, p)
+  G.Lister:NoteListed(p.key, p.qty)
   G:Fire("LEDGER_UPDATED")
 end)
 local function refused() posting = nil end
@@ -220,6 +221,7 @@ local function book(m)
     L:Add(m.kind, m.item, m.count, m.amount, "mail", m.sent, m.name, { cut = m.cut })
   elseif m.kind == "ahdeposit" then
     local deposit = closePosts(m)
+    G.Lister:NoteReturned(m.item, m.count)
     local lost = deposit and math.max(deposit - m.refund, 0)
     if m.refund > 0 and not deposit then lost = 0 end
     if lost ~= 0 then

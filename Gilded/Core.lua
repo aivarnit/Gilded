@@ -13,6 +13,8 @@ local DEFAULTS = {
   nameToID = {},     -- [lowercase item name] = itemID (used to resolve sale mails)
   recipes = {},      -- [key] = { name, prof, out, outQty, reagents = { [itemID] = qty }, chars = { [charKey] = true } }
   ledger = {},       -- array of { t, kind, item, name, qty, amount, char, src }
+  returned = {},     -- [itemID] = { n, t }: came back from the auction house unsold, not listed again yet
+  neverList = {},    -- [itemID] = true: left out of the listing queue (Lister.lua)
   posts = {},        -- your auctions not sold or returned yet, with their deposits (see Ledger.lua)
   shopping = {},     -- [itemID] = qty wanted
   sales = {},        -- [itemID] = { {t, sold, seconds}, ... } estimated from your scans (24h)
@@ -43,7 +45,8 @@ local DEFAULTS = {
       near = false,        -- also show gear that misses just one of these
       suffixes = {},       -- ["of the Tiger"] = true: only these (empty = all)
     },
-    sellDuration = 3,      -- Sell tab: 1 = 2h, 2 = 8h, 3 = 24h
+    sellDuration = 2,      -- Sell tab: 1 = 2h, 2 = 8h, 3 = 24h
+    autoList = true,       -- line up what you bought to resell, and what came back, when you open the AH
     itemView = true,       -- open Gilded's item window when you pick an item in the AH
     autoScan = true,       -- full scan when you open the AH (if 15 min have passed)
     tooltip = true,
@@ -114,6 +117,42 @@ function G:Fire(msg, ...)
   local l = listeners[msg]
   if not l then return end
   for i = 1, #l do pcall(l[i], ...) end
+end
+
+-- ---------------------------------------------------------------- long jobs, a slice per frame
+-- The game stands still while an addon works, so anything that goes through a whole auction house
+-- runs as a job: it calls G.Breathe(n) as it goes (n = how much it just did, roughly in items), and
+-- that hands the frame back once a few milliseconds are used up. Outside a job Breathe does nothing.
+-- Don't call Breathe under a pcall: Lua can't pause there.
+local BUDGET = 5 -- milliseconds a frame
+local clock = debugprofilestop or (GetTimePreciseSec and function() return GetTimePreciseSec() * 1000 end)
+local current, began, work -- the job running now, when this slice began, work since the clock was last read
+function G.Breathe(n)
+  if not current or coroutine.running() ~= current then return end
+  work = work + (n or 1)
+  if work < (clock and 20 or 1500) then return end
+  work = 0
+  if not clock or clock() - began >= BUDGET then coroutine.yield() end
+end
+-- One slice. Returns done, result; errors in the job come out here.
+function G.Step(job)
+  local outer, outerBegan, outerWork = current, began, work
+  current, began, work = job, clock and clock() or 0, 0
+  local ok, result = coroutine.resume(job)
+  current, began, work = outer, outerBegan, outerWork
+  if not ok then error(result, 0) end
+  return coroutine.status(job) == "dead", result
+end
+-- Run fn a slice per frame, then done(ok, result).
+function G.Spread(where, fn, done)
+  local job = coroutine.create(fn)
+  local function slice()
+    local ok, finished, result = pcall(G.Step, job)
+    if ok and not finished then C_Timer.After(0, slice) return end
+    if not ok then G:Error(where, finished) end
+    if done then done(ok, result) end
+  end
+  slice()
 end
 
 -- ---------------------------------------------------------------- helpers
@@ -270,13 +309,23 @@ function G.KeyFromLink(link)
   return key
 end
 
+-- Weapons and armor: every copy can have its own suffix or item level. Known without loading the
+-- item; nil if the client doesn't say.
+function G.IsGear(key)
+  if not GetItemInfoInstantCompat then return G.Suffix(key) ~= 0 end
+  local class = select(6, GetItemInfoInstantCompat(G.BaseID(key)))
+  if class == nil then return nil end
+  return class == 2 or class == 4
+end
+
 -- Search the AH for a (variant) key. The AH numbers names differently from item links, so a
 -- named item is searched by item ID across all its names, the way Blizzard's own sell screen
--- does, and its rows are picked out by their links.
+-- does, and its rows are picked out by their links. Other gear too: the AH files it under its item
+-- level, so the normal search finds nothing without that.
 function G.SearchKey(key) return C_AuctionHouse.MakeItemKey(G.BaseID(key)) end
 function G.SendSearch(key, sorts)
   local AH = C_AuctionHouse
-  local send = G.Suffix(key) ~= 0 and AH.SendSellSearchQuery or AH.SendSearchQuery
+  local send = (G.Suffix(key) ~= 0 or G.IsGear(key)) and AH.SendSellSearchQuery or AH.SendSearchQuery
   return pcall(send, G.SearchKey(key), sorts, true)
 end
 -- Results come in pages. Asks for the next one; false when there are no more.
@@ -446,11 +495,12 @@ end)
 -- it has loaded). Fires "ITEMS_LOADED" as data arrives.
 local loadQueue, loadQueued, loading = {}, {}, false
 G.loadTotal, G.loadDone = 0, 0
-local BATCH, INTERVAL = 40, 0.2
+local BATCH, INTERVAL, MOST = 40, 0.2, 200 -- asks at most 40 and looks at most at 200 a time
 local loadNames = {}
 local function pump()
-  local n = 0
-  while n < BATCH and #loadQueue > 0 do
+  local n, looked = 0, 0
+  while n < BATCH and looked < MOST and #loadQueue > 0 do
+    looked = looked + 1
     local id = table.remove(loadQueue)
     loadQueued[id] = nil
     G.loadDone = G.loadDone + 1
@@ -471,6 +521,7 @@ end
 function G.QueueItemLoads(ids, names)
   local added = 0
   for _, id in ipairs(ids) do
+    if not names then id = G.BaseID(id) end -- all its suffixes have one vendor price
     if names then loadNames[id] = true end
     if not loadQueued[id] and (names or not G.db.vendorSell[id]) then
       loadQueued[id] = true

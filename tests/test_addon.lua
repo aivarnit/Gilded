@@ -1095,6 +1095,34 @@ do
   for _, k in ipairs({ "prices", "history", "sales", "cheap", "cheapTime", "syncHistoryTime", "dataHouse", "otherHouses", "scansSorted" }) do db[k] = keep[k] end
   _G.GildedSyncData, c.house, c.matchedHouse, G.Scanner.listings = saved.sync, saved.house, saved.matched, saved.listings
 end
+-- gear the client hadn't loaded: read again until its suffix is known
+do
+  local db, SC = G.db, G.Scanner
+  local keep, listings, when, rep, last = {}, SC.listings, SC.listingsTime, MOCK.replicate, db.lastScan
+  for _, k in ipairs({ "prices", "history", "sales", "cheap", "cheapTime", "lastScanResult", "variantLinks", "suffixNames" }) do keep[k] = db[k] end
+  db.prices, db.history, db.sales, db.suffixNames = {}, {}, {}, {}
+  local link, open = C_AuctionHouse.GetReplicateItemLink, SC.ahOpen
+  MOCK.items[90050] = { name = "Late Cloak", sell = 100, stack = 1, quality = 2 }
+  MOCK.replicate = { { name = "Late Cloak", count = 1, buyout = 700, id = 90050 }, { name = "Late Cloak", count = 1, buyout = 900, id = 90050 },
+                     { name = "Never Cloak", count = 1, buyout = 800, id = 90051 } }
+  local asks = 0
+  C_AuctionHouse.GetReplicateItemLink = function(i)
+    asks = asks + 1
+    if i == 0 and asks > 5 then return "|Hitem:90050::::::::60:1::1:1:12754:|h[Late Cloak of the Defender]|h" end
+    if i == 1 then return "|Hitem:90050::::::::60:1:::|h[Late Cloak]|h" end
+  end
+  SC.ahOpen, SC.scanning, SC.processing = true, true, false
+  SC:Process()
+  MOCK.flush()
+  local key = G.VariantKey(90050, 12754)
+  check("late suffix read on a later pass", db.prices[key] and db.prices[key][1] == 700 and db.prices[90050] ~= nil, asks)
+  check("moved, not copied", SC.listings[key] and #SC.listings[key] == 1 and #SC.listings[90050] == 1 and SC.listings[90050][1][1] == 900)
+  check("gives up on gear that never loads", not SC.scanning and db.lastScanResult.noLink == 1 and SC.listings[90051] ~= nil)
+  C_AuctionHouse.GetReplicateItemLink, SC.ahOpen, MOCK.replicate, SC.listings, SC.listingsTime, db.lastScan = link, open, rep, listings, when, last
+  for _, k in ipairs({ "prices", "history", "sales", "cheap", "cheapTime", "lastScanResult", "variantLinks", "suffixNames" }) do db[k] = keep[k] end
+  MOCK.items[90050] = nil
+  G:Fire("PRICES_UPDATED")
+end
 -- BoE from the download alone: no scan, no names learned yet
 do
   local db, N, S = G.db, G.Names, G.settings
@@ -1137,7 +1165,21 @@ do
   local rows = N:Deals()
   check("downloaded BoE deal without a scan", #rows == 1 and rows[1].key == deal and rows[1].cheapest == 60000 and rows[1].resale > 120000 and rows[1].resale < 199000, rows[1] and rows[1].resale)
   check("with days of history behind it", rows[1] and rows[1].est.days == 3 and rows[1].est.agree == 3 and rows[1].conf >= 2, rows[1] and rows[1].conf)
-  check("sales and copies listed too", rows[1] and rows[1].sold == 6 and rows[1].listed == 4)
+  -- the piece sells 9 a day over 12 copies, 4 of them this one: 3 a day; 6 really counted in 24h
+  check("sales and copies listed too", rows[1] and rows[1].sold == 4.5 and rows[1].listed == 4, rows[1] and rows[1].sold)
+  local sync = _G.GildedSyncData
+  sync.namedSince = sync.time + 5 -- the first download with suffixes: nothing counted by suffix yet
+  local e = G.Prices:Sales(deal)
+  check("sales estimated from the piece's own", e and e.src == "estimate" and e.perDay == 3 and N.SoldPerDay(deal) == 3, e and e.perDay)
+  check("estimate is marked", G.Prices:SalesCell(deal, 4):find("~3", 1, true) ~= nil)
+  local said = {}
+  G.Prices:SalesLines(deal, 4, function(a, b) said[#said + 1] = a .. "=" .. b end)
+  check("tooltip says estimate", said[1] == "Sold (estimate)=~3/day" and said[2] == "This piece, any suffix=9/day", said[1])
+  S.names.minSales = 1
+  check("not hidden by Sold/day 1+", #N:Deals() == 1)
+  S.names.minSales = 0
+  check("a suffix only you scanned counts as one copy", math.abs(G.Prices:Sales(G.VariantKey(90005, 5)).perDay - 0.75) < 0.001)
+  sync.namedSince = time() - 90000
   check("price of an exact name", G.Prices:Get(deal).min == 60000 and G.Prices:Get(90005).min == 50000 and G.Prices:Get(G.VariantKey(90005, 5)) == nil)
   G.UI:Show("names")
   check("tab draws from the download", select(2, N.Listings()) == "sync")
@@ -1640,6 +1682,8 @@ end
 -- ---------------------------------------------------------------- 1.12: Sell tab
 do
   local S = G.Seller
+  check("sell: listings last 8h by default", G.settings.sellDuration == 2, G.settings.sellDuration)
+  S:SetDuration(3)
   local function L(...) local o = {}; for i, v in ipairs({ ... }) do o[i] = { unit = v[1], qty = v[2] or 1, mine = v[3] } end return o end
   local function price(listings, value, paid) local s = S.Suggest(listings, value, "its usual price", paid, 0.05); return s and s.price, s end
   -- pricing rules
@@ -2299,6 +2343,192 @@ do
   G.AHTab:Search(nil)
   check("search: unknown name says so", box:GetText() == "" and MOCK.chat[#MOCK.chat]:find("still loading"))
   G.Scanner.ahOpen, G.Buyer.Start = savedOpen, savedStart
+end
+
+-- ---------------------------------------------------------------- the listing queue
+do
+  local Q, S = G.Lister, G.Seller
+  G.errors = {}
+  local bear = "|cff1eff00|Hitem:43001:0:0:0:0:0:-3:1:60|h[Hood of the Bear]|h|r"
+  local kBear = G.KeyFromLink(bear)
+  G.RememberName(kBear, "Hood of the Bear", 2)
+  MOCK.items[43001] = { name = "Hood", sell = 300, stack = 1, quality = 2 }
+  MOCK.items[43002] = { name = "Ring", sell = 10, stack = 1 }
+  MOCK.items[43003] = { name = "Wool", sell = 5 }
+  MOCK.items[43004] = { name = "Junk Axe", sell = 5000, stack = 1 }
+  MOCK.items[43005] = { name = "My Hat", sell = 10, stack = 1 }
+  MOCK.items[43006] = { name = "Mat", sell = 1 }
+  local posts, refuse = {}, false
+  local function at(loc) return MOCK.bags[loc[1]][loc[2]] end
+  C_Item.GetItemLink = function(loc) local s = at(loc); return s.link or ("|cffffffff|Hitem:" .. s.id .. "|h[" .. MOCK.items[s.id].name .. "]|h|r") end
+  local function post(kind) return function(loc, d, q, a, b) posts[#posts + 1] = { id = at(loc).id, dur = d, qty = q, price = b or a, loc = loc, kind = kind } return false end end
+  C_AuctionHouse.PostItem, C_AuctionHouse.PostCommodity = post("item"), post("commodity")
+  hooksecurefunc(C_AuctionHouse, "PostItem", function(loc, d, q, _, p) hookedPost.item(loc, d, q, nil, p) end)
+  hooksecurefunc(C_AuctionHouse, "PostCommodity", function(loc, d, q, p) hookedPost.commodity(loc, d, q, p) end)
+  C_AuctionHouse.IsSellItemValid = function() return true end
+  C_AuctionHouse.GetItemCommodityStatus = function(loc) local id = at(loc).id; return (id == 43003 or id == 43006) and 2 or 1 end
+  C_AuctionHouse.CalculateItemDeposit = function(_, d, q) return ({ 100, 400, 1200 })[d] * q end
+  C_AuctionHouse.CalculateCommodityDeposit = function(_, d, q) return d * q end
+  ItemLocation = { CreateFromBagAndSlot = function(_, b, s) return { b, s } end }
+  MOCK.itemResults = {
+    [43001] = { { auctionID = 1, buyoutAmount = 9000, quantity = 1, itemLink = bear } },
+    [43002] = { { auctionID = 2, buyoutAmount = 5000, quantity = 1 } },
+    [43004] = { { auctionID = 3, buyoutAmount = 2000, quantity = 1 } },
+    [43005] = { { auctionID = 4, buyoutAmount = 3000, quantity = 1 } } }
+  MOCK.commodity = { [43003] = { { unitPrice = 200, quantity = 50, numOwnerItems = 0 } }, [43006] = { { unitPrice = 50, quantity = 50, numOwnerItems = 0 } } }
+  local function bought(id, name, qty, amount, ago) return { t = MOCK.now - (ago or 60), kind = "ahbuy", item = id, name = name, qty = qty, amount = amount } end
+  local function setup()
+    Q:Stop(); S:Clear(); MOCK.flush(30)
+    G.db.ledger = { bought(kBear, "Hood of the Bear", 1, 4000), bought(43002, "Ring", 2, 4000), bought(43003, "Wool", 10, 1000),
+      bought(43004, "Junk Axe", 1, 1000), bought(43006, "Mat", 5, 100) }
+    G.db.posts, G.db.returned, G.db.neverList, G.db.paid, G.db.shopping = {}, {}, {}, {}, {}
+    S:NotePaid(43006, 20, true) -- bought from the shopping list
+    G:Fire("LEDGER_UPDATED")
+    MOCK.bags = { [0] = { { id = 43001, count = 1, link = bear }, { id = 43002, count = 1 }, { id = 43002, count = 1 }, { id = 43003, count = 15 },
+      { id = 43004, count = 1 }, { id = 43005, count = 1 }, { id = 43006, count = 5 } } }
+    MOCK.money, posts = 100000, {}
+    G.settings.sellDuration, G.settings.autoList, G.settings.autoScan = 2, true, false
+  end
+  -- the game's answers
+  local function results()
+    MOCK.flush(1)
+    local id = S.key and G.BaseID(S.key)
+    if S.state ~= "checking" then return end
+    if MOCK.commodity[id] then MOCK.fire("COMMODITY_SEARCH_RESULTS_UPDATED", id)
+    else MOCK.fire("ITEM_SEARCH_RESULTS_UPDATED", { itemID = id, itemSuffix = 0 }) end
+    MOCK.flush(1)
+  end
+  local function settle() for _ = 1, 12 do results() end end
+  local function accept()
+    local p = posts[#posts]
+    local s = at(p.loc)
+    s.count = s.count - p.qty
+    if s.count <= 0 then MOCK.bags[p.loc[1]][p.loc[2]] = nil end
+    MOCK.fire("AUCTION_HOUSE_AUCTION_CREATED", 1)
+    settle()
+  end
+
+  setup()
+  MOCK.fire("AUCTION_HOUSE_SHOW")
+  settle()
+  check("queue: starts by itself and waits for a click", Q.state == "on" and Q.key == kBear and #posts == 0 and Q.frame:IsShown(), Q.state)
+  check("queue: counts only what it should list", #Q:Plan() == 4, #Q:Plan())
+  Q:Click(); Q:Click()
+  check("queue: one click, one listing, 8h", #posts == 1 and posts[1].id == 43001 and posts[1].dur == 2 and posts[1].price == 8999, #posts)
+  accept()
+  check("queue: moves on without posting", #posts == 1 and Q.key == 43002 and S.state == "ready", Q.key)
+  Q:Click(); accept(); Q:Click(); accept()
+  check("queue: both rings, one each", #posts == 3 and posts[2].id == 43002 and posts[3].id == 43002 and posts[3].qty == 1)
+  check("queue: own supply stays (10 of 15)", Q.key == 43003 and S.qty == 10, S.qty)
+  Q:Click(); accept()
+  check("queue: done, vendor item held back", Q.state == "done" and #posts == 4 and posts[4].qty == 10 and Q.held[43004] == "a vendor pays more", Q.state)
+  check("queue: never lists your own things or mats", MOCK.bags[0][6] and MOCK.bags[0][7].count == 5 and MOCK.bags[0][4].count == 5)
+  Q:Click()
+  check("queue: closes", Q.state == "off" and not Q.frame:IsShown())
+
+  -- nobody bought it: it comes back in the mail and is lined up again, also things you never bought here
+  setup(); G.db.ledger = {}; G:Fire("LEDGER_UPDATED")
+  check("queue: nothing to do", #Q:Plan() == 0)
+  MOCK.inbox = { { item = { 43005, 1 }, subject = "Auction expired: My Hat", daysLeft = 30 } }
+  MOCK.fire("MAIL_INBOX_UPDATE"); MOCK.fire("MAIL_INBOX_UPDATE")
+  check("queue: unsold item lined up once", #Q:Plan() == 1 and Q:Plan()[1].key == 43005 and Q:Plan()[1].qty == 1 and G.db.returned[43005].n == 1)
+  MOCK.inbox = {}; MOCK.fire("MAIL_INBOX_UPDATE")
+  Q:Start(); settle(); Q:Click(); accept()
+  check("queue: relisted, then forgotten", #posts == 1 and posts[1].id == 43005 and G.db.returned[43005] == nil and Q.state == "done")
+
+  -- skip, never, pause, stale prices, refusal
+  setup(); Q:Start(); settle()
+  Q:Skip()
+  settle()
+  check("queue: skip", Q.key == 43002 and #posts == 0)
+  Q:Skip(true); settle()
+  check("queue: never list", G.db.neverList[43002] and Q.key == 43003)
+  S:Select(43005); settle()
+  check("queue: pauses when you pick something else", Q.state == "paused" and S.key == 43005)
+  Q:Click(); settle()
+  check("queue: continues", Q.state == "on" and Q.key == 43003 and S.state == "ready" and #posts == 0, Q.key)
+  MOCK.now = MOCK.now + 120
+  MOCK.commodity[43003][1].unitPrice = 150
+  Q:Click()
+  check("queue: old prices are checked again first", #posts == 0)
+  settle()
+  check("queue: new price", S.price == 149, S.price)
+  Q:Click()
+  MOCK.fire("AUCTION_HOUSE_SHOW_ERROR", 1); settle()
+  check("queue: refusal stays on the item", Q.key == 43003 and S.state == "ready" and G.db.posts[1] == nil and Q.frame.note:GetText():find("didn't accept"))
+
+  -- no answer to the price check: tried twice, then left alone
+  setup(); G.db.ledger = { bought(43002, "Ring", 1, 4000) }; G:Fire("LEDGER_UPDATED")
+  Q:Start(); MOCK.flush(6)
+  check("queue: no answer after 3 tries keeps the item and says so", Q.state == "stuck" and Q.key == 43002 and #posts == 0
+    and Q.frame.price:GetText():find("didn't answer") and Q.frame.post:GetText() == "Try again" and not Q:Busy(), Q.state)
+  Q:Click(); settle()
+  check("queue: try again", Q.state == "on" and S.state == "ready" and #posts == 0)
+  Q:Stop()
+  -- one that gets no answer doesn't hold up the others, and comes back after them
+  setup(); G.db.ledger = { bought(43002, "Ring", 1, 4000), bought(43003, "Wool", 10, 1000) }; G:Fire("LEDGER_UPDATED")
+  Q:Start(); Q.tries[43002] = 3; Q:Next(); settle()
+  check("queue: does the others first", Q.key == 43003 and S.state == "ready", Q.key)
+  Q:Click(); accept(); MOCK.flush(1)
+  check("queue: then comes back to it", Q.state == "stuck" and Q.key == 43002 and #posts == 1, Q.state)
+  -- plain gear: the AH only finds it with the search that ignores item level
+  local instant = G.IsGear
+  G.IsGear = function(key) return G.BaseID(key) == 43002 end
+  Q:Click(); MOCK.flush(1)
+  check("queue: gear uses the sell search", MOCK.calls[#MOCK.calls] == "sellsearch:43002", MOCK.calls[#MOCK.calls])
+  MOCK.itemResults[43002] = { { auctionID = 8, buyoutAmount = 100, quantity = 1, itemLink = "|cff1eff00|Hitem:43002:0:0:0:0:0:-3:1:60|h[Ring of the Bear]|h|r" }, { auctionID = 9, buyoutAmount = 6000, quantity = 1 } }
+  settle()
+  check("queue: other suffixes of it don't count", S.price == 5999, S.price)
+  G.IsGear = instant
+  MOCK.itemResults[43002] = { { auctionID = 2, buyoutAmount = 5000, quantity = 1 } }
+  Q:Stop()
+  -- the full scan waits for the queue
+  setup(); Q:Start(); settle()
+  G.settings.autoScan, G.db.lastScan = true, 0
+  local function scans() local n = 0; for _, c in ipairs(MOCK.calls) do if c == "replicate" then n = n + 1 end end return n end
+  local before = scans()
+  MOCK.fire("AUCTION_HOUSE_SHOW"); MOCK.flush(1)
+  check("scan: waits while you're listing", scans() == before and Q:Busy())
+  Q:Stop(); MOCK.flush(2)
+  check("scan: starts when the queue is closed", scans() == before + 1, scans() - before)
+  -- closing the AH takes the list away: nothing is stored
+  local stored = G.db.cheap
+  MOCK.replicate = {}
+  for n = 1, 4000 do MOCK.replicate[n] = { name = "Wool", count = 1, buyout = 100, id = 43003 } end
+  G.Scanner:Process()
+  G.Scanner.ahOpen, MOCK.replicate = false, {}
+  MOCK.flush(1)
+  check("scan: half a scan is dropped", G.db.cheap == stored and not G.Scanner.scanning and not G.Scanner.processing, G.Scanner.status)
+  G.Scanner.ahOpen, G.settings.autoScan = true, false
+  -- jobs hand the frame back, and an error in one is reported
+  local n, ended = 0, nil
+  G.Spread("t", function() for _ = 1, 4000 do n = n + 1; G.Breathe() end return "x" end, function(ok, r) ended = ok and r end)
+  check("job: first slice only", n == 1500 and not ended, n)
+  MOCK.flush(0)
+  check("job: finishes", n == 4000 and ended == "x")
+  G.errors = {}
+  G.Spread("t", function() error("oops") end, function(ok) ended = ok end)
+  check("job: errors are reported", ended == false and #G.errors == 1)
+  G.errors = {}
+  setup(); G.db.ledger = { bought(43002, "Ring", 1, 4000) }; G:Fire("LEDGER_UPDATED")
+  -- can't pay the deposit
+  Q:Start(); MOCK.money = 10; settle()
+  check("queue: no gold for the deposit", Q.held[43002] == "not enough gold for the deposit")
+  -- a market below break-even is listed at break-even
+  setup(); G.db.ledger = { bought(43002, "Ring", 1, 9500) }; G:Fire("LEDGER_UPDATED"); Q:Start(); settle()
+  check("queue: never below break-even", S.price == 10000, S.price)
+  MOCK.fire("AUCTION_HOUSE_CLOSED"); MOCK.flush(1)
+  check("queue: closing the AH ends it", Q.state == "off" and S.key == nil and not Q.frame:IsShown())
+  G.settings.autoList = false
+  MOCK.fire("AUCTION_HOUSE_SHOW"); MOCK.flush(1)
+  check("queue: can be turned off", Q.state == "off")
+  -- settings saved with the old 24h default move to 8h once
+  G.db.sellDurationMoved, G.settings.sellDuration = nil, 3; G:Fire("DB_READY")
+  check("queue: old 24h default moves to 8h", G.settings.sellDuration == 2)
+  G.settings.sellDuration = 3; G:Fire("DB_READY")
+  check("queue: your own choice stays", G.settings.sellDuration == 3)
+  check("queue: no errors", #G.errors == 0, G.errors[1])
+  MOCK.bags, MOCK.inbox = {}, {}
 end
 
 print(("%d passed, %d failed"):format(passed, failed))

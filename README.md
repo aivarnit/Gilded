@@ -77,11 +77,12 @@ BoE            Random-name gear ("of the Bear", "of Healing") listed for less th
                afford to list it). "Price data" says how well the price is known,
                not whether it will sell: High needs 3 or more past days of that exact
                item at about the same price. The resell price is just under the
-               cheapest other copy, bargains included. Sold/day needs scans covering
-               2 hours or more; the filter hides gear that sells slower. Values are
+               cheapest other copy, bargains included. Sold/day is an estimate:
+               how fast the piece sells with any suffix, shared out by copies
+               listed, plus real counts for the exact suffix as they build up. Values are
                estimates from asking prices. The Suffix button shows only the
-               names you tick, such as "of the Tiger". Needs in-game scans: the live feed
-               doesn't include the names. Click for the chart, Alt+click to buy.
+               names you tick, such as "of the Tiger". Works from the download; a newer
+               scan of your own wins. Click for the chart, Alt+click to buy.
                Before you buy, it looks at what's listed right now and warns you if
                a new cheaper copy means the resale no longer pays after the AH cut.
 
@@ -109,6 +110,14 @@ Sell           What you can auction from your bags, with a suggested price and t
                right now, see the deposit for 2h, 8h and 24h and how many are ahead
                of you, then click Post. One click posts one listing; posting at a
                loss takes a second click.
+
+               When you open the auction house with things you bought to resell,
+               or that came back unsold, a small window lines them up: it checks
+               what's listed, sets the price and waits. Keep clicking List, once
+               per listing. Listings run 8 hours unless you change it. It leaves
+               out mats from your shopping list, and items a vendor pays more for.
+               Skip leaves one for later; right-click Skip to never list it.
+               "List my flips" opens the window again; Settings turns it off.
 
 Ledger         Everything you bought and sold: AH sales (after the cut), AH
                purchases, vendor sales and vendor purchases. It shows totals for
@@ -139,6 +148,8 @@ Search         Shift+click any item in Gilded to put its name in the auction
                clears the category picked on the left, so nothing is hidden.
 
 Scanning       When you open the AH, Gilded runs a full scan automatically.
+               It waits until you're done listing, and reads a bit per frame so
+               the game keeps running; a big auction house takes a minute or so.
                Blizzard allows one every 15 minutes. /gilded scan starts one by
                hand.
 
@@ -156,9 +167,9 @@ and any errors. Paste that when reporting a problem.
 4. GOOD TO KNOW
 ---------------
 - Every purchase needs your click. That's a Blizzard rule, and it's safer.
-- Random-enchant gear ("of the Bear") is priced per name from your own scans.
-  The live feed lumps all names of an item together. Gear from scans
-  made by older versions was saved without its name: scan again to fill the BoE tab.
+- Random-enchant gear ("of the Bear") is priced per suffix, from the
+  download and your own scans. A scan reads gear the game is still loading for up to about
+  30 seconds more, so keep the auction house open until it says it's done.
 - Vendor prices for mats sold by NPCs (thread, vials, flux, dyes) are learned
   the first time you open a merchant that sells them. Until then those mats are
   priced from the AH.

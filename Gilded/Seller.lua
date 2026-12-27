@@ -9,6 +9,7 @@ G.Seller = S
 
 S.DURATIONS = { "2h", "8h", "24h" }
 local PAID_DAYS = 14   -- what you paid longer ago than this no longer sets a minimum
+S.PAID_DAYS = PAID_DAYS
 local BARGAIN = 0.6    -- listings under this share of the usual price are bargains, not the market
 local TROLL = 1.5      -- don't chase a cheapest listing this far above the usual price
 
@@ -18,10 +19,11 @@ S.state = "idle"
 local function changed() G:Fire("SELLER") end
 
 -- ---------------------------------------------------------------- what you paid
-function S:NotePaid(key, unit)
+-- shop = bought from the shopping list, to craft with
+function S:NotePaid(key, unit, shop)
   G.db.paid = G.db.paid or {}
   self.lastPaid = { key, G.db.paid[key] }
-  G.db.paid[key] = { unit = unit, t = time() }
+  G.db.paid[key] = { unit = unit, t = time(), shop = shop or nil }
 end
 function S:UndoPaid() -- the purchase fell through
   if self.lastPaid then G.db.paid[self.lastPaid[1]] = self.lastPaid[2]; self.lastPaid = nil end
@@ -66,7 +68,7 @@ end
 -- What it usually sells for, and where that number comes from.
 function S:Value(key)
   if G.Suffix(key) ~= 0 then
-    local est = G.Names:Estimate(key)
+    local est = G.Names:Estimate(key, true)
     if est then return est.price, est.src == "history" and "its usual price" or "estimated from its name" end
   end
   local usual, src = G.Prices:Reference(key)
@@ -136,7 +138,8 @@ local function call(name, ...)
   if ok then return res end
 end
 
-function S:Rows()
+-- How many of each item in your bags can be auctioned: { [key] = count }, keys in bag order.
+function S:Counts()
   local counts, order = {}, {}
   for _, bag in ipairs(G.Vendor.BagSlots()) do
     for slot = 1, (G.Vendor.GetNumSlots(bag) or 0) do
@@ -151,6 +154,13 @@ function S:Rows()
       end
     end
   end
+  return counts, order
+end
+
+-- only = just that item, which saves pricing everything else in your bags
+function S:Rows(only)
+  local counts, order = self:Counts()
+  if only then order = { counts[only] and only or nil } end
   local byItem, byName = ledgerPrices()
   local cut, rows = G.settings.ahCut or 0.05, {}
   for _, key in ipairs(order) do
@@ -173,7 +183,7 @@ end
 
 -- ---------------------------------------------------------------- picking an item
 function S:Row(key)
-  for _, r in ipairs(self:Rows()) do if r.itemID == key then return r end end
+  return self:Rows(key)[1]
 end
 
 local function sorts()
@@ -234,7 +244,7 @@ function S:DropConfirm() if self.state == "confirm" then self.state, self.pendin
 
 -- live listings for the picked item
 function S:SetLive(rows)
-  self.live = rows
+  self.live, self.liveAt = rows, time()
   self.state = "ready"
   self.message = nil
   self:Reprice()
@@ -248,7 +258,10 @@ local function onItemResults(itemKey)
   local rows = G.ItemView.ReadItems(itemKey, S.key) or {}
   -- none of this name: that may be the AH window's search for another name, or only the first
   -- page; wait for the rest before believing nothing is listed
-  if #rows == 0 and G.Suffix(S.key) ~= 0 and ((itemKey.itemSuffix or 0) ~= 0 or G.MoreResults(itemKey)) then return end
+  if G.Suffix(S.key) == 0 then -- copies with a suffix are something else
+    for i = #rows, 1, -1 do if G.Suffix(rows[i].key) ~= 0 then table.remove(rows, i) end end
+  end
+  if #rows == 0 and (G.Suffix(S.key) ~= 0 or G.IsGear(S.key)) and ((itemKey.itemSuffix or 0) ~= 0 or (itemKey.itemLevel or 0) ~= 0 or G.MoreResults(itemKey)) then return end
   S:SetLive(rows)
 end
 G:On("ITEM_SEARCH_RESULTS_UPDATED", onItemResults)
@@ -295,7 +308,7 @@ end
 
 function S:Fail(text) self.state, self.pending, self.armed, self.message = "ready", nil, nil, text; changed() end
 
--- Called from the Post button only (Blizzard requires a real click).
+-- Called from the Post button and the listing queue's button only (Blizzard requires a real click).
 function S:Post()
   local i = self:Info()
   if not i or i.problem then return end
@@ -348,6 +361,7 @@ G:On("AUCTION_HOUSE_AUCTION_CREATED", function()
   local ticket, message = S.ticket, S.message
   C_Timer.After(1, function()
     if S.ticket ~= ticket then return end
+    if G.Lister:Posted(p) then return end
     if S:Find(p.key) then S:Select(p.key) else S:Clear() end
     S.message = message
     changed()

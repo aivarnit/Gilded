@@ -345,7 +345,7 @@ function IV:Refresh()
   local vals = {
     usual and (G.MoneyShort(usual) .. (refSrc == "history" and "" or GRAY .. " *|r")) or (GRAY .. "-|r"),
     cur and G.MoneyShort(cur) or (GRAY .. "-|r"),
-    sales and ((sales.src == "scan" and "~" or "") .. G.Prices.FmtCount(sales.perDay)) or (GRAY .. "not known|r"),
+    sales and ((sales.src ~= "feed" and "~" or "") .. G.Prices.FmtCount(sales.perDay)) or (GRAY .. "not known|r"),
     listed and G.Commas(listed) or (GRAY .. "-|r"),
     high30 and G.MoneyShort(high30) or (GRAY .. "-|r"),
     (vendor and vendor > 0) and G.MoneyShort(vendor) or (GRAY .. "-|r"),
@@ -643,7 +643,7 @@ local function readItems(itemKey, want)
     if r and r.buyoutAmount and G.ResultMatches(r, want) then
       local q = G.AuctionUnits(want or itemKey.itemID, r.quantity)
       rows[#rows + 1] = { unit = r.buyoutAmount / q, qty = q, band = r.timeLeft, mine = r.containsOwnerItem,
-        auctionID = r.auctionID }
+        auctionID = r.auctionID, key = r.itemLink and G.KeyFromLink(r.itemLink) }
     end
   end
   return rows

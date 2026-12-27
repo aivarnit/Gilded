@@ -248,6 +248,7 @@ function P:AutoMatch(seen)
   for id, h in pairs(s.houses) do
     local n, agree = 0, 0
     for itemID, row in pairs(h.items or {}) do
+      G.Breathe(0.2)
       local mine = seen[itemID]
       if mine and row[1] and row[1] > 0 then
         n = n + 1
@@ -370,6 +371,7 @@ function P:StoreScan(byItem, scanTime)
   local day = G.Day(scanTime)
   local n = 0
   for itemID, listings in pairs(byItem) do
+    G.Breathe(1 + #listings / 4)
     local min, market, qty = P.Stats(listings)
     if min then
       prices[itemID] = { min, market, qty, scanTime }
@@ -550,14 +552,34 @@ end)
 -- How fast an item sells. Live feed: real counts from auction ids (bought + a few cancelled).
 -- In-game: an estimate from comparing two of your scans (also counts expired auctions, so it
 -- runs a little high). Returns { perDay, perHour, hours, src } or nil when unknown.
+-- src: "feed", "scan" or "estimate" (gear with a suffix, see namedSales).
 local salesOut = {}
+
+-- One suffix on one piece sells too rarely to count on its own. The feed also counts the piece
+-- with all its suffixes together, so start from that, shared out by copies listed, and mix in the
+-- exact count as it builds up: the start weighs as much as one day of counting.
+local function namedSales(key)
+  local s, base = _G.GildedSyncData, G.BaseID(key)
+  local all, piece = P:Sales(base), P:SyncRow(base)
+  if not (all and all.src == "feed" and piece and (piece[3] or 0) > 0) then return nil end
+  local row = P:SyncRow(key)
+  local pieceDay, copies = all.perDay, row and row[3] or 1
+  local perDay = pieceDay * math.min(1, copies / piece[3])
+  local hours = row and s.namedSince and math.min(24, math.max(0, (s.time - s.namedSince) / 3600)) or 0
+  local counted = hours > 0 and row[7] or 0
+  perDay = (perDay + counted) / (1 + hours / 24)
+  salesOut.perDay, salesOut.perHour, salesOut.hours, salesOut.src = perDay, perDay / 24, hours, "estimate"
+  salesOut.counted, salesOut.pieceDay = counted, pieceDay
+  return salesOut
+end
+
 function P:Sales(itemID)
   local s, house = _G.GildedSyncData, self:ActiveHouse()
   local row, since = self:SyncRow(itemID), s and s.salesSince
   if G.Suffix(itemID) ~= 0 then
-    -- named gear that isn't in the download is unknown there, not unsold: use your own scans
-    since = s and s.namedSince
-    if not (row and since) then s = nil end
+    local est = namedSales(itemID)
+    if est then return est end
+    s = nil -- unknown there, not unsold: use your own scans
   end
   if s and house and since and s.time and s.time > since then
     local hours = (s.time - since) / 3600
@@ -632,7 +654,7 @@ function P:SalesCell(itemID, listed)
   local days = self:SupplyDays(itemID, listed)
   local color = "|cffff5555"
   if days and days <= 1 then color = "|cff33ff99" elseif days and days <= 3 then color = "|cffffd100" end
-  local prefix = sales.src == "scan" and "~" or ""
+  local prefix = sales.src ~= "feed" and "~" or ""
   return color .. prefix .. fmtCount(sales.perDay) .. "|r", sales.perDay
 end
 
@@ -641,7 +663,13 @@ function P:SalesLines(itemID, listed, add)
   if not sales then add("Sales speed", "|cff9d9d9dnot known yet|r"); return end
   local window = sales.src == "feed" and (sales.hours >= 23.5 and "last 24h" or ("last %dh"):format(math.floor(sales.hours + 0.5)))
     or ("est. from your scans, %s"):format(sales.hours >= 1 and (math.floor(sales.hours * 10 + 0.5) / 10 .. "h") or (math.floor(sales.hours * 60) .. " min"))
-  add("Sold", ("%s/day  (%s/hour, %s)"):format(fmtCount(sales.perDay), fmtCount(sales.perHour), window))
+  if sales.src == "estimate" then
+    add("Sold (estimate)", ("~%s/day"):format(fmtCount(sales.perDay)))
+    add("This piece, any suffix", ("%s/day"):format(fmtCount(sales.pieceDay)))
+    if sales.hours >= 1 then add("This exact suffix", ("%s in the last %dh"):format(fmtCount(sales.counted), math.floor(sales.hours + 0.5))) end
+  else
+    add("Sold", ("%s/day  (%s/hour, %s)"):format(fmtCount(sales.perDay), fmtCount(sales.perHour), window))
+  end
   local days = self:SupplyDays(itemID, listed)
   if days and listed and listed > 0 then
     local txt = days == math.huge and "|cffff5555nothing selling|r"

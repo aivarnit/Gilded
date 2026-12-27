@@ -133,6 +133,8 @@ local function Cycle(parent, width, opts, get, set)
   return b
 end
 
+UI.Cycle = Cycle
+
 local function Check(parent, text, get, set)
   local c = CreateFrame("CheckButton", nil, parent, "UICheckButtonTemplate")
   c:SetSize(24, 24)
@@ -835,14 +837,46 @@ function UI:Refresh()
   self:RefreshBuyBar()
 end
 
+-- For pages that go through everything listed: work() runs as a job so the game doesn't freeze, then
+-- show(...) gets its results. Asked again meanwhile, it starts over once it's done.
+local function Worker(page, name, work, show)
+  local busy, again
+  local function start()
+    if busy then again = true return end
+    busy = true
+    G.Spread("page " .. name, function() return { work() } end, function(ok, r)
+      busy = false
+      if ok and page:IsShown() then
+        local fine, err = pcall(show, unpack(r, 1, 4))
+        if not fine then UI:PageError(page, name, err) end
+      end
+      if again then again = nil; if page:IsShown() then start() end end
+    end)
+  end
+  page.slow = true -- not redone for messages that can't change it
+  return start
+end
+
 local refreshQueued
 local function queueRefresh()
   if refreshQueued then return end
   refreshQueued = true
   C_Timer.After(0.3, function() refreshQueued = nil; UI:Refresh() end)
 end
-for _, m in ipairs({ "PRICES_UPDATED", "SCAN_STATUS", "ITEMS_LOADED", "RECIPES_UPDATED", "SHOPPING_UPDATED",
-                     "LEDGER_UPDATED", "AH", "MERCHANT" }) do G:Listen(m, queueRefresh) end
+-- While a scan runs only the status line changes; the lists follow when it's done.
+G:Listen("SCAN_STATUS", function()
+  local p = UI.pages[UI.current]
+  if G.Scanner.scanning and p then
+    if p.Status and UI.frame and UI.frame:IsShown() then p:Status() end
+  else queueRefresh() end
+end)
+for _, m in ipairs({ "PRICES_UPDATED", "ITEMS_LOADED", "RECIPES_UPDATED" }) do G:Listen(m, queueRefresh) end
+for _, m in ipairs({ "SHOPPING_UPDATED", "LEDGER_UPDATED", "AH", "MERCHANT" }) do
+  G:Listen(m, function()
+    local p = UI.pages[UI.current]
+    if p and p.slow then UI:RefreshBuyBar() else queueRefresh() end
+  end)
+end
 G:Listen("BUYER", function() UI:RefreshBuyBar() end)
 G:Listen("SELLER", function() if UI.current == "sell" then UI:Refresh() end end)
 
@@ -899,7 +933,7 @@ UI.builders.flips = function(page)
   list:SetPoint("BOTTOMRIGHT", 0, 0)
   list.sortCol, list.sortDesc = 5, true
 
-  function page:Refresh()
+  function page:Status()
     local S = G.Scanner
     local parts = {}
     if S.scanning then parts[#parts + 1] = S.status or "Scanning..."
@@ -920,7 +954,9 @@ UI.builders.flips = function(page)
       parts[#parts + 1] = "Sync: " .. G.Ago(s.time) .. (h and (", " .. G.Prices:HouseName(h)) or (RED .. " (" .. (G.Prices:HouseProblem() or "?") .. ")|r" .. GRAY))
     end
     status:SetText(GRAY .. table.concat(parts, "   ") .. "|r")
-    local flips = S:Flips()
+  end
+  local work = Worker(page, "flips", function() return G.Scanner:Flips() end, function(flips)
+    local S = G.Scanner
     local total, need = 0, 0
     for _, r in ipairs(flips) do total = total + r[5]; need = need + (r[7] or 0) end
     local note = ""
@@ -932,6 +968,10 @@ UI.builders.flips = function(page)
     summary:SetText(("%d items below vendor price: spend %s, vendor them for %s profit.%s")
       :format(#flips, G.Money(need, true), GREEN .. G.Money(total, true) .. "|r", note))
     list:SetData(flips)
+  end)
+  function page:Refresh()
+    self:Status()
+    work()
   end
 end
 
@@ -1019,12 +1059,14 @@ UI.builders.ahflips = function(page)
   list:SetPoint("BOTTOMRIGHT", 0, 0)
   list.sortCol, list.sortDesc = 7, true
 
-  function page:Refresh()
+  function page:Status()
     local S = G.Scanner
     local r0 = G.db.lastScanResult
     status:SetText(GRAY .. (S.scanning and (S.status or "Scanning...") or ("Last scan: " .. (r0 and G.Ago(r0.t) or "none")))
       .. "   ^ = capped just under today's next listing|r")
-    local flips, hidden = S:AHFlips()
+  end
+  local work = Worker(page, "ahflips", function() return G.Scanner:AHFlips() end, function(flips, hidden)
+    local S = G.Scanner
     local total, need = 0, 0
     for _, r in ipairs(flips) do total = total + r[5]; need = need + (r[7] or 0) end
     local text = ("%d deals: spend %s, relist for about %s profit after the AH cut.")
@@ -1070,6 +1112,10 @@ UI.builders.ahflips = function(page)
     elseif page.emptyTip then
       page.emptyTip:Hide()
     end
+  end)
+  function page:Refresh()
+    self:Status()
+    work()
   end
 end
 
@@ -1229,7 +1275,7 @@ UI.builders.names = function(page)
     if r.sold then
       G.Prices:SalesLines(r.key, r.listed, function(a, b) tt:AddDoubleLine(a, b, 1, 1, 1, 1, 1, 1) end)
     else
-      tt:AddLine(GRAY .. ("Sales speed not known yet: needs 2 hours between scans without a /reload, has %d min.|r"):format(math.floor(hours * 60)), 1, 1, 1, true)
+      tt:AddLine(GRAY .. ("Sales speed not known: this piece isn't in the download. Your own scans need to cover 2 hours without a /reload, so far %d min.|r"):format(math.floor(hours * 60)), 1, 1, 1, true)
     end
     tt:AddDoubleLine("You'd get, after the AH cut", G.Money(r.net), 1, 1, 1, 1, 1, 1)
     local gold = GetMoney()
@@ -1254,16 +1300,24 @@ UI.builders.names = function(page)
   tip:SetWidth(520)
   page.list, page.tip = list, tip
 
-  function page:Refresh()
+  local M
+  function page:Status()
     local S, last = G.Scanner, G.db.lastScanResult
-    local M = G.Names:Build()
+    if not M then return end
     local _, from, when = G.Names.Listings()
     status:SetText(GRAY .. (S.scanning and (S.status or "Scanning...") or from == "sync" and ("Listings downloaded " .. G.Ago(when) .. "; scan for the latest")
       or ("Last scan: " .. (last and G.Ago(last.t) or "none")))
       .. ("   Learned %d names from %d pieces of gear"):format(M.names, M.pieces)
-      .. ((from == "scan" and last and (last.noLink or 0) > 0) and (". %d auctions weren't loaded yet; the next scan reads more"):format(last.noLink) or "") .. "|r")
-    page.suffix:Refresh()
+      .. ((from == "scan" and last and (last.noLink or 0) > 0) and (". %d pieces of gear couldn't be read; the next scan reads more"):format(last.noLink) or "") .. "|r")
+  end
+  local work = Worker(page, "names", function()
+    local model = G.Names:Build()
     local rows, hidden = G.Names:Deals()
+    return rows, hidden, model
+  end, function(rows, hidden, model)
+    M = model
+    page:Status()
+    page.suffix:Refresh()
     local shown = 0
     for _, r in ipairs(rows) do if not r.near then shown = shown + 1 end end
     local parts = {}
@@ -1278,11 +1332,17 @@ UI.builders.names = function(page)
     if M.names == 0 then text = "Gilded hasn't seen enough gear with suffixes (\"of the Bear\") yet. Run the Gilded app and type /reload, or open the auction house and let a scan finish."
     elseif hidden.unknown > 0 and hidden.conf == 0 and hidden.profit == 0 then text = "Still learning what these names are worth. Scan again on other days."
     elseif F.minConf == 3 and hidden.conf > 0 then text = "High price data needs 3 or more past days of the same item at about the same price. Keep scanning daily, or set Price data to \"medium+\" (riskier)."
-    elseif hidden.nosales > 0 then text = "Sales speed isn't known yet for this gear. It comes from scans at least 2 hours apart in total, without a /reload between them. Set Sold/day to \"any\" to see these (riskier)."
+    elseif hidden.nosales > 0 then text = "Sales speed isn't known for this gear. It comes from the download: run the Gilded app and type /reload, or set Sold/day to \"any\" (riskier)."
+    elseif hidden.slowsales > 0 then text = "The underpriced gear here sells slower than you asked for. One suffix on one piece rarely sells every day: try Sold/day \"0.5+\" or \"any\"."
     elseif next(F.suffixes) then text = "Nothing with the suffixes you picked is listed far enough under its value right now. Pick more suffixes, or tick \"Near misses\"."
     else text = "No gear with a suffix is listed far enough under its value right now. Tick \"Near misses\", or set Price data to \"any\" (riskier)." end
     tip:SetText(GRAY .. text .. "|r")
     tip:Show()
+  end)
+  function page:Refresh()
+    self:Status()
+    if not M then status:SetText(GRAY .. "Working out what each suffix is worth...|r") end
+    work()
   end
 end
 
@@ -1408,9 +1468,11 @@ end
 UI.builders.sell = function(page)
   local S = G.Seller
   local summary = Label(page, "")
-  summary:SetPoint("TOPLEFT", 0, 0)
-  summary:SetPoint("RIGHT", page, "RIGHT", 0, 0)
+  summary:SetPoint("TOPLEFT", 0, -4)
+  summary:SetPoint("RIGHT", page, "RIGHT", -160, 0)
   summary:SetWordWrap(false)
+  local queue = Button(page, "List my flips", 150, function() G.Lister:Start(true) end)
+  queue:SetPoint("TOPRIGHT", 0, 0)
 
   local DASH = GRAY .. "-|r"
   local list = List(page, {
@@ -1423,7 +1485,10 @@ UI.builders.sell = function(page)
         return r.price and G.MoneyShort(r.price) or GRAY .. "?|r" end, sort = function(r) return r.price end },
     { title = "Profit each", width = 84, align = "RIGHT", text = function(r) return r.profit and colorMoneyShort(r.profit) or DASH end, sort = function(r) return r.profit end },
     { title = "Sold/day", width = 56, align = "RIGHT", text = function(r) return (G.Prices:SalesCell(r.itemID, r.count)) end, sort = function(r) return select(2, G.Prices:SalesCell(r.itemID, 0)) end },
-  }, function(r) S:Select(r.itemID) end, function(r, tt)
+  }, function(r, mouse)
+    if mouse == "RightButton" then G.Lister:Never(r.itemID, not G.db.neverList[r.itemID]) return end
+    S:Select(r.itemID)
+  end, function(r, tt)
     G.SetTooltipItem(tt, r.itemID)
     tt:AddLine(" ")
     if r.sug then tt:AddDoubleLine("Sell at " .. G.Money(r.price), r.sug.why, 1, 1, 1, 1, 1, 1) end
@@ -1432,8 +1497,9 @@ UI.builders.sell = function(page)
     if r.paid then tt:AddDoubleLine("You paid", G.Money(r.paid) .. " each", 1, 1, 1, 1, 1, 1) end
     if r.lost >= 0.5 then tt:AddDoubleLine("Deposits lost on it", G.Money(r.lost) .. " each", 1, 1, 1, 1, 1, 1) end
     if r.breakEven then tt:AddDoubleLine("Breaks even at", G.Money(r.breakEven) .. " each", 1, 1, 1, 1, 1, 1) end
+    tt:AddLine(GRAY .. (G.db.neverList[r.itemID] and "Never lined up for listing. Right-click to allow it." or "Right-click: never line this up for listing.") .. "|r")
   end)
-  list:SetPoint("TOPLEFT", 0, -20)
+  list:SetPoint("TOPLEFT", 0, -26)
   list:SetPoint("BOTTOMRIGHT", 0, 96)
   list.sortCol, list.sortDesc = 5, true
   page.list = list
@@ -1796,6 +1862,8 @@ UI.builders.settings = function(page)
   iv:SetPoint("TOPLEFT", 0, y); y = y - 28
   local auto = Check(page, "Full scan automatically when I open the auction house (max once per 15 min)", function() return S.autoScan end, function(v) S.autoScan = v end)
   auto:SetPoint("TOPLEFT", 0, y); y = y - 28
+  local lister = Check(page, "Line up what I bought to resell, and what didn't sell, when I open the auction house", function() return S.autoList end, function(v) S.autoList = v end)
+  lister:SetPoint("TOPLEFT", 0, y); y = y - 28
   local tips = Check(page, "Show prices on item tooltips and bag value on the backpack", function() return S.tooltip end, function(v) S.tooltip = v end)
   tips:SetPoint("TOPLEFT", 0, y); y = y - 28
   if G.Tooltip.canHideSellPrice then
