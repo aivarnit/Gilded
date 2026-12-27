@@ -39,7 +39,7 @@ end
 function UI.RowName(d)
   local id = d.itemID or d.key or d.out or d.item or (type(d[1]) == "number" and d[1]) or nil
   local plain = id and select(2, G.ItemName(id))
-  -- in Named Gear rows, name is only the "of the Bear" part
+  -- in BoE rows, name is only the "of the Bear" part
   local full = not d.key and d.name or nil
   if plain and full and #full > #plain and full:sub(1, #plain) == plain then return full end
   return plain or full
@@ -147,6 +147,7 @@ end
 local function List(parent, columns, onClick, onEnter)
   local f = CreateFrame("Frame", nil, parent)
   f.columns, f.rows, f.data, f.offset = columns, {}, {}, 0
+  -- set f.plain when the rows aren't items: no item tooltip, no Shift+click search
 
   -- header strip like the AH's column headers
   local headerBg = f:CreateTexture(nil, "BACKGROUND")
@@ -249,7 +250,7 @@ local function List(parent, columns, onClick, onEnter)
       r:SetScript("OnClick", function(btn, mouse)
         if btn.data then
           -- Shift+click any row: put the item's name in the auction house search
-          if mouse == "LeftButton" and IsShiftKeyDown() then
+          if mouse == "LeftButton" and IsShiftKeyDown() and not self.plain then
             G.AHTab:Search((self.rowName or UI.RowName)(btn.data))
             return
           end
@@ -266,7 +267,7 @@ local function List(parent, columns, onClick, onEnter)
         end
       end)
       r:SetScript("OnEnter", function(btn)
-        if not btn.data then return end
+        if not btn.data or self.plain then return end
         GameTooltip:SetOwner(btn, "ANCHOR_RIGHT")
         if onEnter then onEnter(btn.data, GameTooltip)
         elseif btn.data.itemID then G.SetTooltipItem(GameTooltip, btn.data.itemID) end
@@ -344,7 +345,7 @@ UI.List = List
 
 -- ---------------------------------------------------------------- main frame
 local ICON = "Interface\\Icons\\INV_Misc_Coin_02"
-local TABS = { { "flips", "Vendor Flips" }, { "ahflips", "AH Flips" }, { "names", "Named Gear" }, { "craft", "Crafting" }, { "shop", "Shopping" }, { "sell", "Sell" },
+local TABS = { { "flips", "Vendor Flips" }, { "ahflips", "AH Flips" }, { "names", "BoE" }, { "craft", "Crafting" }, { "shop", "Shopping" }, { "sell", "Sell" },
                { "ledger", "Ledger" }, { "bags", "Bags" }, { "settings", "Settings" } }
 
 function UI:Build()
@@ -1056,6 +1057,88 @@ UI.builders.ahflips = function(page)
   end
 end
 
+-- The suffix filter: a button that opens a list where you tick any number of suffixes.
+-- picked = { ["of the Tiger"] = true }, changed in place; empty means all of them.
+local function SuffixPicker(page, width, picked, onChange)
+  local button = Button(page, "", width)
+  local box = CreateFrame("Frame", nil, page, pickTemplate({ "InsetFrameTemplate" }))
+  box:SetSize(250, 330)
+  box:SetPoint("TOPLEFT", button, "BOTTOMLEFT", 0, -2)
+  box:SetFrameStrata("DIALOG") -- over the list behind it
+  box:EnableMouse(true)
+  box:Hide()
+  local bg = box:CreateTexture(nil, "BACKGROUND", nil, 2)
+  bg:SetPoint("TOPLEFT", 3, -3)
+  bg:SetPoint("BOTTOMRIGHT", -3, 3)
+  bg:SetColorTexture(0.07, 0.06, 0.05, 1)
+
+  local find = CreateFrame("EditBox", nil, box, pickTemplate({ "SearchBoxTemplate", "InputBoxTemplate" }))
+  find:SetSize(222, 20)
+  find:SetPoint("TOPLEFT", 16, -8)
+  find:SetAutoFocus(false)
+  local hint = type(find.Instructions) == "table" and find.Instructions or nil
+  if hint then hint:SetText("Find a suffix") end
+
+  local function label()
+    local first = next(picked)
+    if not first then button:SetText("Suffix: any")
+    elseif not next(picked, first) and #first <= 20 then button:SetText(first)
+    else
+      local n = 0
+      for _ in pairs(picked) do n = n + 1 end
+      button:SetText(("Suffix: %d picked"):format(n))
+    end
+  end
+
+  local list
+  local function changed()
+    label()
+    list.selected = nil -- the tick shows what's picked
+    list:Draw()
+    onChange()
+  end
+  list = List(box, {
+    { title = "Suffix", width = 158, text = function(r)
+        return (picked[r.name] and "|TInterface\\Buttons\\UI-CheckBox-Check:16:16|t " or "|TInterface\\Buttons\\UI-CheckBox-Up:16:16|t ") .. r.name end, sort = function(r) return r.name end },
+    { title = "Listed", width = 42, align = "RIGHT", text = function(r) return r.listed > 0 and r.listed or (GRAY .. "0|r") end, sort = function(r) return r.listed end },
+  }, function(r)
+    picked[r.name] = not picked[r.name] or nil
+    changed()
+  end)
+  list.plain = true
+  list:SetPoint("TOPLEFT", 8, -34)
+  list:SetPoint("BOTTOMRIGHT", -6, 34)
+
+  local clear = Button(box, "Show all", 90, function() wipe(picked); changed() end)
+  clear:SetPoint("BOTTOMLEFT", 8, 8)
+  local done = Button(box, "Done", 90, function() box:Hide() end)
+  done:SetPoint("BOTTOMRIGHT", -8, 8)
+
+  function button:Refresh()
+    label()
+    if not box:IsShown() then return end
+    local want, rows = (find:GetText() or ""):lower(), {}
+    for _, r in ipairs(G.Names:Suffixes()) do
+      if r.name:lower():find(want, 1, true) then rows[#rows + 1] = r end
+    end
+    list:SetData(rows)
+    if #rows == 0 then list.pager:SetText(want == "" and "scan the auction house first" or "no match") end
+  end
+  -- hook (not replace) so the template's clear button and hint keep working
+  local hook = find.HookScript and "HookScript" or "SetScript"
+  find[hook](find, "OnTextChanged", function() button:Refresh() end)
+  find:SetScript("OnEnterPressed", find.ClearFocus)
+  find:SetScript("OnEscapePressed", function(self) self:ClearFocus(); box:Hide() end)
+  box:SetScript("OnHide", function(self) self:Hide() end) -- leaving the tab closes it for good
+  button:SetScript("OnClick", function()
+    box:SetShown(not box:IsShown())
+    button:Refresh()
+  end)
+  button.box, button.find, button.list, button.clear = box, find, list, clear
+  label()
+  return button
+end
+
 UI.builders.names = function(page)
   local F = G.settings.names
   local scan = Button(page, "Scan now", 100, function() G.Scanner:Start(true) end)
@@ -1066,13 +1149,13 @@ UI.builders.names = function(page)
 
   local function changed() page:Refresh() end
   local filters = {
-    { 130, function() return { { 0, "Price: any" }, { 5000, "Price: <= 50s" }, { 10000, "Price: <= 1g" }, { 50000, "Price: <= 5g" }, { 200000, "Price: <= 20g" }, { 400000, "Price: <= 40g" }, { 1000000, "Price: <= 100g" } } end,
+    { 110, function() return { { 0, "Price: any" }, { 5000, "Price: <= 50s" }, { 10000, "Price: <= 1g" }, { 50000, "Price: <= 5g" }, { 200000, "Price: <= 20g" }, { 400000, "Price: <= 40g" }, { 1000000, "Price: <= 100g" } } end,
       function() return F.maxPrice end, function(v) F.maxPrice = v; changed() end },
-    { 130, function() return { { 0.3, "Profit: 30%+" }, { 0.6, "Profit: 60%+" }, { 1, "Profit: 100%+" }, { 2, "Profit: 200%+" } } end,
+    { 110, function() return { { 0.3, "Profit: 30%+" }, { 0.6, "Profit: 60%+" }, { 1, "Profit: 100%+" }, { 2, "Profit: 200%+" } } end,
       function() return F.minProfit end, function(v) F.minProfit = v; changed() end },
-    { 160, function() return { { 1, "Price data: any" }, { 2, "Price data: medium+" }, { 3, "Price data: high only" } } end,
+    { 145, function() return { { 1, "Price data: any" }, { 2, "Price data: medium+" }, { 3, "Price data: high only" } } end,
       function() return F.minConf end, function(v) F.minConf = v; changed() end },
-    { 130, function() return { { 0, "Sold/day: any" }, { 0.5, "Sold/day: 0.5+" }, { 1, "Sold/day: 1+" }, { 3, "Sold/day: 3+" } } end,
+    { 110, function() return { { 0, "Sold/day: any" }, { 0.5, "Sold/day: 0.5+" }, { 1, "Sold/day: 1+" }, { 3, "Sold/day: 3+" } } end,
       function() return F.minSales end, function(v) F.minSales = v; changed() end },
   }
   local prev
@@ -1081,8 +1164,10 @@ UI.builders.names = function(page)
     if prev then c:SetPoint("LEFT", prev, "RIGHT", 4, 0) else c:SetPoint("TOPLEFT", 0, -28) end
     prev = c
   end
-  local near = Check(page, "Show near misses", function() return F.near end, function(v) F.near = v; changed() end)
-  near:SetPoint("LEFT", prev, "RIGHT", 6, 0)
+  page.suffix = SuffixPicker(page, 155, F.suffixes, changed)
+  page.suffix:SetPoint("LEFT", prev, "RIGHT", 4, 0)
+  local near = Check(page, "Near misses", function() return F.near end, function(v) F.near = v; changed() end)
+  near:SetPoint("LEFT", page.suffix, "RIGHT", 6, 0)
 
   local summary = Label(page, "")
   summary:SetPoint("TOPLEFT", 0, -56)
@@ -1159,6 +1244,7 @@ UI.builders.names = function(page)
     status:SetText(GRAY .. (S.scanning and (S.status or "Scanning...") or ("Last scan: " .. (last and G.Ago(last.t) or "none")))
       .. ("   Learned %d names from %d pieces of gear"):format(M.names, M.pieces)
       .. ((last and (last.noLink or 0) > 0) and (". %d auctions weren't loaded yet; the next scan reads more"):format(last.noLink) or "") .. "|r")
+    page.suffix:Refresh()
     local rows, hidden = G.Names:Deals()
     local shown = 0
     for _, r in ipairs(rows) do if not r.near then shown = shown + 1 end end
@@ -1171,11 +1257,12 @@ UI.builders.names = function(page)
     if #rows > 0 then tip:Hide() return end
     list.pager:SetText("")
     local text
-    if M.names == 0 then text = "Gilded hasn't seen enough named gear yet. Open the auction house and let a scan finish; it learns more with every scan."
+    if M.names == 0 then text = "Gilded hasn't seen enough gear with suffixes (\"of the Bear\") yet. Open the auction house and let a scan finish; it learns more with every scan."
     elseif hidden.unknown > 0 and hidden.conf == 0 and hidden.profit == 0 then text = "Still learning what these names are worth. Scan again on other days."
     elseif F.minConf == 3 and hidden.conf > 0 then text = "High price data needs 3 or more past days of the same item at about the same price. Keep scanning daily, or set Price data to \"medium+\" (riskier)."
     elseif hidden.nosales > 0 then text = "Sales speed isn't known yet for this gear. It comes from scans at least 2 hours apart in total, without a /reload between them. Set Sold/day to \"any\" to see these (riskier)."
-    else text = "No named gear is listed far enough under its value right now. Tick \"Show near misses\", or set Price data to \"any\" (riskier)." end
+    elseif next(F.suffixes) then text = "Nothing with the suffixes you picked is listed far enough under its value right now. Pick more suffixes, or tick \"Near misses\"."
+    else text = "No gear with a suffix is listed far enough under its value right now. Tick \"Near misses\", or set Price data to \"any\" (riskier)." end
     tip:SetText(GRAY .. text .. "|r")
     tip:Show()
   end
