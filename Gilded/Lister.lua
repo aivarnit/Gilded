@@ -7,7 +7,7 @@ G = G or _G.Gilded
 local Q = {}
 G.Lister = Q
 
-local TRIES = 3  -- price checks before an item goes to the back of the line
+local TRIES = 2  -- price checks before an item goes to the back of the line
 local STALE = 60 -- look again before posting on listings read longer ago than this many seconds
 local GREEN, RED, GRAY = "|cff33ff99", "|cffff5555", "|cff9d9d9d"
 
@@ -120,9 +120,18 @@ function Q:Next(plan)
   end
   self.turn = (self.turn or 0) + 1
   self.active = time()
+  self.unchecked = nil
   if late and not pick then
+    -- no answer: offer the last known price instead, said clearly
     self.state, self.key, self.left = "stuck", late.key, left
-    G.Seller:Clear()
+    if G.Seller:LastSeen(late.key) then
+      self.state, self.unchecked, self.waiting = "on", late.key, true
+      G.Seller:Select(late.key, true)
+      if G.Seller.commodity then G.Seller:SetQty(late.qty) end
+      self.waiting = nil
+      if self:Problem() then self.state, self.unchecked = "stuck", nil end
+    end
+    if self.state == "stuck" then G.Seller:Clear() end
     self:Refresh()
     return
   end
@@ -176,7 +185,7 @@ local function follow()
     elseif not S.key then return Q:Next()
     elseif S.state == "ready" then
       -- no answer: ask again, and after a few times do the others first
-      if not S.live and not S.edited then
+      if not S.live and not S.edited and not Q.unchecked then
         Q.tries[Q.key] = (Q.tries[Q.key] or 0) + 1
         return Q:Next()
       end
@@ -209,7 +218,7 @@ function Q:Click()
   if self.state == "stuck" then self.tries = {} end
   if self.state == "paused" or self.state == "stuck" then return self:Next() end
   if self.state ~= "on" or self.waiting or S.key ~= self.key then return end
-  if S.state == "ready" and not S.edited and time() - (S.liveAt or 0) > STALE then return self:Next() end
+  if S.state == "ready" and not S.edited and not self.unchecked and time() - (S.liveAt or 0) > STALE then return self:Next() end
   S:Post()
 end
 
@@ -311,7 +320,7 @@ function Q:Refresh()
   elseif self.state == "stuck" then
     f.title:SetText(G.UI.itemCell(self.key) .. GRAY .. ("  (%d %s to go)|r"):format(self.left, self.left == 1 and "item" or "items"))
     f.price:SetText(RED .. "The auction house didn't answer, so there's no price to go by yet.|r")
-    f.note:SetText(G.Scanner.scanning and "The full scan may be keeping it busy. Try again when it's done." or "Try again in a moment.")
+    f.note:SetText(G.Scanner.scanning and "The full scan may be keeping it busy. Try again when it's done." or "Try again in a moment. If this keeps happening, type /gilded check.")
     f.post:SetText("Try again"); f.post:SetEnabled(true)
     return
   elseif self.state == "paused" then
@@ -327,7 +336,8 @@ function Q:Refresh()
   f.title:SetText(G.UI.itemCell(self.key) .. (ours and (S.qty or 1) > 1 and (" x" .. S.qty) or "")
     .. GRAY .. ("  (%d %s to go)|r"):format(self.left, self.left == 1 and "item" or "items"))
   if checked and i.net then
-    f.price:SetText(G.Money(S.price) .. " each" .. GRAY .. ", " .. (S.edited and "your price" or i.row.sug and i.row.sug.why or "") .. "|r")
+    local seen = self.unchecked and not S.edited and S:LastSeen(self.key)
+    f.price:SetText(G.Money(S.price) .. " each" .. (seen and (RED .. " (not checked live, prices from " .. G.Ago(seen) .. ")|r") or "") .. GRAY .. ", " .. (S.edited and "your price" or i.row.sug and i.row.sug.why or "") .. "|r")
     local text = "You'd get " .. G.Money(i.net * S.qty)
     if i.profit then text = text .. (i.profit >= 0 and GREEN .. " (profit " or RED .. " (loss ") .. G.MoneyShort(math.abs(i.profit * S.qty)) .. ")|r" end
     if i.deposit then text = text .. GRAY .. "   Deposit " .. G.MoneyShort(i.deposit) .. "|r" end
@@ -337,6 +347,6 @@ function Q:Refresh()
     f.note:SetText(self.news and (GRAY .. self.news .. "|r") or "")
   end
   f.post:SetText(S.state == "posting" and "Posting..." or S.state == "posted" and "Listed" or not checked and "Checking..."
-    or S:ButtonText() == "Post" and "List" or S:ButtonText())
+    or S:ButtonText() == "Post" and (self.unchecked and "List anyway" or "List") or S:ButtonText())
   f.post:SetEnabled(checked and not i.problem or false)
 end

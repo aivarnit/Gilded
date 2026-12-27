@@ -312,7 +312,7 @@ function IV:Refresh()
     cur, curSrc, curT = cheapest(self.live.rows, "unit"), "live", self.live.t
     market = marketOf(self.live.rows, "unit", "qty") or market
   else
-    local L = G.Scanner:CurrentListings()[id]
+    local L = G.Scanner:ListingsOf(id)
     local c = cheapest(L)
     if c and (not cur or (G.Scanner.listingsTime or G.db.cheapTime or 0) >= (curT or 0)) then
       cur, curSrc, curT = c, "scan", G.Scanner.listingsTime or G.db.cheapTime
@@ -702,7 +702,7 @@ function IV:RefreshListings()
     rows, src = self.live.rows, GREEN .. "live from the auction house|r"
   else
     rows = {}
-    local listings = G.Scanner:CurrentListings()[self.itemID]
+    local listings = G.Scanner:ListingsOf(self.itemID)
     for _, l in ipairs(listings or {}) do rows[#rows + 1] = { unit = l[1], qty = l[2] } end
     local full = next(G.Scanner.listings) ~= nil
     local t = full and G.Scanner.listingsTime or G.db.cheapTime

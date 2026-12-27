@@ -112,6 +112,9 @@ Sell           What you can auction from your bags, with a suggested price and t
                what's listed, sets the price and waits. Keep clicking List, once
                per listing. Listings run 8 hours unless you change it. It leaves
                out mats from your shopping list, and items a vendor pays more for.
+               If the auction house doesn't answer, it offers the last known price,
+               marked as not checked, with "List anyway". /gilded check shows what
+               the last price check asked and got back.
                Skip leaves one for later; right-click Skip to never list it.
                "List my flips" opens the window again; Settings turns it off.
 
@@ -154,7 +157,7 @@ Minimap        Left-click opens Gilded, right-click opens settings, drag to move
                hides or shows it.
 
 Commands       /gilded  scan | flips | ahflips | names | craft | shop | sell | ledger | bags | house |
-               minimap | price <item name or link> | diag
+               minimap | price <item name or link> | check | diag
 
 Something wrong? /gilded diag prints the client version, the last scan result
 and any errors. Paste that when reporting a problem.

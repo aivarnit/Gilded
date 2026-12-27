@@ -2459,8 +2459,17 @@ do
 
   -- no answer to the price check: tried twice, then left alone
   setup(); G.db.ledger = { bought(43002, "Ring", 1, 4000) }; G:Fire("LEDGER_UPDATED")
-  Q:Start(); MOCK.flush(6)
-  check("queue: no answer after 3 tries keeps the item and says so", Q.state == "stuck" and Q.key == 43002 and #posts == 0
+  local cheap, results0 = G.db.cheap, MOCK.itemResults
+  G.db.cheap, G.db.cheapTime, G.Scanner.listings, MOCK.itemResults = { [43002] = { 7000, 1 } }, MOCK.now - 3600, {}, {}
+  Q:Start(); MOCK.flush(20)
+  check("queue: no answer: the last known price, clearly marked, still one click", Q.state == "on" and Q.unchecked == 43002 and S.price == 6999 and #posts == 0
+    and Q.frame.price:GetText():find("not checked live, prices from 1h ago") and Q.frame.post:GetText() == "List anyway", Q.frame.price:GetText())
+  Q:Click()
+  check("queue: unchecked price lists on click", #posts == 1 and posts[1].price == 6999)
+  MOCK.fire("AUCTION_HOUSE_SHOW_ERROR", 1); Q:Stop(); posts, G.db.cheap = {}, {}
+  Q:Start(); MOCK.flush(20)
+  MOCK.itemResults, G.db.cheap = results0, cheap
+  check("queue: no answer and no known price: keeps the item and says so", Q.state == "stuck" and Q.key == 43002 and #posts == 0
     and Q.frame.price:GetText():find("didn't answer") and Q.frame.post:GetText() == "Try again" and not Q:Busy(), Q.state)
   Q:Click(); settle()
   check("queue: try again", Q.state == "on" and S.state == "ready" and #posts == 0)
@@ -2474,14 +2483,65 @@ do
   -- plain gear: the AH only finds it with the search that ignores item level
   local instant = G.IsGear
   G.IsGear = function(key) return G.BaseID(key) == 43002 end
+  local before43 = MOCK.itemResults
+  MOCK.itemResults = {}
   Q:Click(); MOCK.flush(1)
   check("queue: gear uses the sell search", MOCK.calls[#MOCK.calls] == "sellsearch:43002", MOCK.calls[#MOCK.calls])
+  MOCK.itemResults = before43
   MOCK.itemResults[43002] = { { auctionID = 8, buyoutAmount = 100, quantity = 1, itemLink = "|cff1eff00|Hitem:43002:0:0:0:0:0:-3:1:60|h[Ring of the Bear]|h|r" }, { auctionID = 9, buyoutAmount = 6000, quantity = 1 } }
   settle()
   check("queue: other suffixes of it don't count", S.price == 5999, S.price)
   G.IsGear = instant
   MOCK.itemResults[43002] = { { auctionID = 2, buyoutAmount = 5000, quantity = 1 } }
   Q:Stop()
+  -- gear with a suffix, the ways the real AH can answer
+  do
+    local AH, rows, full, has = C_AuctionHouse, nil, true, true
+    local other = "|cff1eff00|Hitem:43001:0:0:0:0:0:-4:1:60|h[Hood of the Owl]|h|r"
+    local function row(price, link, suffix) return { auctionID = price, buyoutAmount = price, quantity = 1, itemLink = link, itemKey = { itemID = 43001, itemLevel = 20, itemSuffix = suffix or 0 } } end
+    local saved = { AH.HasFullItemSearchResults, AH.HasSearchResults, AH.RequestMoreItemSearchResults, AH.GetItemKeyFromItem }
+    AH.HasFullItemSearchResults, AH.HasSearchResults = function() return full end, function() return has end
+    local asked = 0
+    AH.RequestMoreItemSearchResults = function() asked = asked + 1; return false end
+    AH.GetItemKeyFromItem = function() return { itemID = 43001, itemLevel = 20, itemSuffix = 77 } end
+    local ev, evOther = { itemID = 43001, itemLevel = 0, itemSuffix = 0 }, { itemID = 43001, itemLevel = 20, itemSuffix = 77 }
+    local function pick(r) MOCK.timers = {}; MOCK.itemResults[43001] = r; S:Select(kBear) end
+    setup()
+    pick({ row(5000, other, 78), row(6000, bear, 77) })
+    MOCK.fire("ITEM_SEARCH_RESULTS_UPDATED", evOther)
+    check("suffix: whatever key the event carries", S.live and #S.live == 1 and S.price == 5999, S.price)
+    pick({ row(5000, other, 78), row(6100, nil, 77) })
+    MOCK.fire("ITEM_SEARCH_RESULTS_UPDATED", ev)
+    check("suffix: known by the AH's own number when the link isn't loaded", S.price == 6099, S.price)
+    pick({ row(5000, other, 78), row(6200, bear, 77) })
+    MOCK.flush(1)
+    check("suffix: leftovers aren't trusted right away", S.state == "checking")
+    MOCK.flush(3)
+    check("suffix: results without an event are found", S.state == "ready" and S.price == 6199, S.price)
+    pick({ row(5000, other, 78) })
+    MOCK.fire("ITEM_SEARCH_RESULTS_UPDATED", ev)
+    check("suffix: none listed is an answer", S.state == "ready" and S.live and #S.live == 0)
+    full = false
+    pick({ row(5000, other, 78) })
+    MOCK.fire("ITEM_SEARCH_RESULTS_UPDATED", ev); MOCK.fire("ITEM_SEARCH_RESULTS_UPDATED", ev)
+    check("suffix: asks for the next page once", asked == 1 and S.state == "checking", asked)
+    MOCK.itemResults[43001] = { row(5000, other, 78), row(5100, other, 78), row(6300, bear, 77) }
+    MOCK.fire("ITEM_SEARCH_RESULTS_ADDED", ev)
+    check("suffix: found on the next page", S.price == 6299, S.price)
+    full = true
+    pick({ { auctionID = 1, buyoutAmount = 5000, quantity = 1 } })
+    MOCK.fire("ITEM_SEARCH_RESULTS_UPDATED", ev)
+    check("suffix: unreadable rows are not 'none listed'", S.state == "checking")
+    has = false
+    pick({}); MOCK.flush(20)
+    check("suffix: no answer at all", S.state == "ready" and not S.live)
+    local lines = #MOCK.chat
+    SlashCmdList.GILDED("check")
+    check("check command says what was asked", MOCK.chat[lines + 1]:find("Hood") and MOCK.chat[lines + 2]:find("sell search, sort 4"), MOCK.chat[lines + 2])
+    AH.HasFullItemSearchResults, AH.HasSearchResults, AH.RequestMoreItemSearchResults, AH.GetItemKeyFromItem = unpack(saved, 1, 4)
+    MOCK.itemResults[43001] = { { auctionID = 1, buyoutAmount = 9000, quantity = 1, itemLink = bear } }
+    S:Clear()
+  end
   -- the full scan waits for the queue
   setup(); Q:Start(); settle()
   G.settings.autoScan, G.db.lastScan = true, 0
