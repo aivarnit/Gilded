@@ -239,6 +239,24 @@ if True:
     assert kb == 15526 + (40000 - 21) * 1048576
     print("variant keys ok")
 
+# Forever: the name is the only bonus code; counted for the piece and for the name
+if True:
+    into, auc = {}, {}
+    gs.collect_listings({"auctions": [
+        {"id": 1, "item": {"id": 10159, "bonus_lists": [12754]}, "buyout": 900, "quantity": 1, "time_left": "LONG"},
+        {"id": 2, "item": {"id": 10159, "bonus_lists": [12754]}, "buyout": 700, "quantity": 1, "time_left": "LONG"},
+        {"id": 3, "item": {"id": 10159, "bonus_lists": [12718]}, "buyout": 500, "quantity": 1, "time_left": "LONG"}]}, into, auc)
+    kd, kb = gs.variant_key(10159, 12754), gs.variant_key(10159, 12718)
+    assert len(into[10159]) == 3 and len(into[kd]) == 2 and auc["1"][0] == kd
+    sales = ({kd: 0.5, kb: 1.0}, {kd: 2, kb: 3})
+    plain, named = gs.summarize(into, {"10159": 600}, sales), gs.summarize_named(into, sales)
+    assert list(plain) == [10159] and plain[10159][0] == 500 and plain[10159][3:] == (1, 100, 1.5, 5), plain
+    assert named[kd] == (700, 700, 2, 0, 0, 0.5, 2, 900) and named[kb][7] == 0, named
+    h = {}
+    gs.add_to_history(h, {"time": 86400 * 20000, "houses": {"111": {"items": plain, "named": named}}})
+    assert h["111"][kd] and h["111"][10159]
+    print("named gear ok")
+
 # ---------------------------------------------------------------- shared price history
 gs.CACHE_DIR = os.path.join(tmp, "cache_hist")
 gs.SEED_PATH = os.path.join(tmp, "seed.json.gz")

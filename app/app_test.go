@@ -333,3 +333,18 @@ func TestHouseNames(t *testing.T) {
 		t.Errorf("houses from the feed: %+v", st.Houses)
 	}
 }
+
+func TestNamedGear(t *testing.T) {
+	f := sampleFeed()
+	h := f.Houses["110"]
+	h.Named = map[string][]float64{"55316585787": {700, 700, 2, 0, 0, 0.5, 2, 900}}
+	f.Houses["110"], f.NamedSince = h, 1796100000
+	path := filepath.Join(t.TempDir(), "s.lua")
+	if err := WriteSyncData(f, "all", path); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(path)
+	if s := string(b); !strings.Contains(s, "}, named = {\n      [55316585787]={700,700,2,0,0,0.5,2,900},\n    } },") || !strings.Contains(s, "namedSince = 1796100000") {
+		t.Errorf("named gear missing:\n%s", s)
+	}
+}

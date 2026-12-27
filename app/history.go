@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -27,9 +28,11 @@ type HistoryHouse struct {
 }
 
 const (
-	historyEvery   = 20 * time.Hour // it gains one day per day
-	historyDaysOne = 30             // when one auction house is picked
-	historyDaysAll = 14             // all houses: keep the file small
+	historyEvery     = 20 * time.Hour // it gains one day per day
+	historyDaysOne   = 30             // when one auction house is picked
+	historyDaysAll   = 14             // all houses: keep the file small
+	historyDaysNamed = 7              // all houses, gear by name: there are three times as many
+	namedKey         = 1 << 20        // keys from here on are gear by name (see gilded_sync.py)
 )
 
 // packedDays is the only text allowed into the Lua file.
@@ -123,7 +126,11 @@ func WriteHistoryData(h *History, house, path string) error {
 		items := h.Houses[hid].Items
 		for _, id := range sortedKeys(items) {
 			if isNumericKey(id) && packedDays.MatchString(items[id]) {
-				fmt.Fprintf(w, "[%s]=\"%s\",\n", id, lastDays(items[id], keep))
+				days := keep
+				if n, _ := strconv.ParseInt(id, 10, 64); n >= namedKey && house == "all" {
+					days = historyDaysNamed
+				}
+				fmt.Fprintf(w, "[%s]=\"%s\",\n", id, lastDays(items[id], days))
 			}
 		}
 		fmt.Fprint(w, "} end)()\n")

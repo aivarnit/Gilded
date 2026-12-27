@@ -297,13 +297,21 @@ function P:ReportHouse()
 end
 
 -- ---------------------------------------------------------------- lookup
+-- The downloaded row for an item, from the house in use. Named gear is kept apart from plain items.
+function P:SyncRow(key)
+  local s, house = sync(), self:ActiveHouse()
+  local h = s and house and s.houses[house]
+  if not h then return nil end
+  if G.Suffix(key) ~= 0 then return h.named and h.named[key] end
+  return h.items[key]
+end
+
 -- Returns { min, market, qty, t, src, flipQty, flipProfit } or nil.
 local cache = {}
 function P:Get(itemID)
   if not itemID then return end
   local mine = G.db.prices[itemID]
-  local s, house = sync(), self:ActiveHouse()
-  local theirs = s and house and s.houses[house].items[itemID]
+  local s, theirs = sync(), self:SyncRow(itemID)
   local srcSetting = G.settings.source
   local useSync
   if srcSetting == "sync" then useSync = theirs ~= nil
@@ -517,10 +525,22 @@ function P:RecordSyncHistory()
   end
   G.db.syncHistoryTime = s.time
 end
+-- The files hold every auction house. Once this character's ruleset is known, free the memory used by
+-- the bulky parts of the others (named gear and history); a /reload loads them again.
+function P:DropOthers()
+  local own, s, d = HOUSES[self:DetectHouse() or 0], sync(), _G.GildedHistoryData
+  if not own then return end
+  local active = self:ActiveHouse()
+  local function other(id) return id ~= active and (HOUSES[id] or own)[1] ~= own[1] end
+  for id, h in pairs(s and s.houses or {}) do if other(id) then h.named = nil end end
+  for id in pairs(d and d.houses or {}) do if other(id) then d.houses[id] = nil end end
+end
+
 -- a moment after login, once the game's ruleset can be read
 G:On("PLAYER_LOGIN", function()
   C_Timer.After(5, function() 
     movePick(); P:FollowHouse(); P:RecordSyncHistory()
+    P:DropOthers()
     local problem = P:HouseProblem()
     if problem then G:Print("|cffff5555no live prices:|r " .. problem .. ".") end
   end)
@@ -533,13 +553,15 @@ end)
 local salesOut = {}
 function P:Sales(itemID)
   local s, house = _G.GildedSyncData, self:ActiveHouse()
-  -- Blizzard's data often leaves out the name on random-enchantment gear. A named item that
-  -- isn't in the feed is unknown there, not unsold: use your own scans instead.
-  if s and house and G.Suffix(itemID) ~= 0 and not s.houses[house].items[itemID] then s = nil end
-  if s and house and s.salesSince and s.time and s.time > s.salesSince then
-    local hours = (s.time - s.salesSince) / 3600
+  local row, since = self:SyncRow(itemID), s and s.salesSince
+  if G.Suffix(itemID) ~= 0 then
+    -- named gear that isn't in the download is unknown there, not unsold: use your own scans
+    since = s and s.namedSince
+    if not (row and since) then s = nil end
+  end
+  if s and house and since and s.time and s.time > since then
+    local hours = (s.time - since) / 3600
     if hours >= 0.9 then
-      local row = s.houses[house].items[itemID]
       salesOut.perHour = row and row[6] or 0
       salesOut.perDay = row and row[7] or 0
       salesOut.hours, salesOut.src = math.min(hours, 24), "feed"
@@ -548,7 +570,6 @@ function P:Sales(itemID)
   elseif s and house and not s.salesSince and self:FeedHasSales(house) then
     -- Older Gilded apps copy the feed's sales numbers but not when tracking began.
     -- The feed has run far longer than a day, so treat them as full 24-hour counts.
-    local row = s.houses[house].items[itemID]
     salesOut.perHour = row and row[6] or 0
     salesOut.perDay = row and row[7] or 0
     salesOut.hours, salesOut.src = 24, "feed"
