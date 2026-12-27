@@ -25,3 +25,22 @@ jobs:
         with:
           name: Gilded-build
           path: dist/*
+
+  # Defender and the app window need real Windows
+  windows:
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: Gilded-build
+          path: dist
+      - name: Scan with Microsoft Defender and start the app
+        run: ./tests/windows_check.ps1 dist/Gilded.exe
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Gilded-window
+          path: window.png
+          if-no-files-found: ignore
