@@ -1863,6 +1863,79 @@ do
   look(sold("Band", 1, 7000, 1200))
   check("can't tell which: no guess", flip("Band of the Owl").left == 1 and flip("Band of the Bear").left == 1)
 
+  -- sold to a vendor, then got back
+  do
+    local vkey = G.KeyFromLink(bear)
+    local function vendor(n) L:Add("vsale", vkey, n or 1, 300 * (n or 1), "merchant", MOCK.now, "Band of the Bear") end
+    reset()
+    look(bought(bear, 42001, 1, 5000, "Band"))
+    MOCK.now = MOCK.now + 60
+    look(bought(bear, 42001, 1, 4000, "Band"))
+    MOCK.now = MOCK.now + 60; vendor()
+    MOCK.now = MOCK.now + 60; vendor()
+    local fl = L:Flips()
+    check("vendor: both sold", L.FlipStatus(fl[1]) == "Sold (vendor)" and L.FlipStatus(fl[2]) == "Sold (vendor)")
+    L:Restore(fl[1])
+    fl = L:Flips()
+    check("restore: the clicked one is unsold, the other stays sold", fl[1].left == 1 and fl[1].got == 0 and fl[2].left == 0 and fl[2].got == 300, L.FlipStatus(fl[1]))
+    check("restore: the vendor's money is out of the totals", L:Totals() == 300)
+    MOCK.now = MOCK.now + 60
+    look(sold("Band of the Bear", 1, 8000, 1200))
+    check("restore: a later sale counts for it", L:Flips()[1].left == 0 and L.FlipStatus(L:Flips()[1]) == "Sold" and L:Flips()[1].got == 7600)
+    -- one sale of two pieces, one restored
+    reset()
+    look(bought(bear, 42001, 1, 5000, "Band"))
+    MOCK.now = MOCK.now + 60
+    look(bought(bear, 42001, 1, 4000, "Band"))
+    MOCK.now = MOCK.now + 60; vendor(2)
+    L:Restore(L:Flips()[1])
+    fl = L:Flips()
+    check("restore: only its share of a bigger sale", fl[1].left == 1 and fl[2].left == 0 and L:Totals() == 300, L:Totals())
+
+    -- vendor buyback undoes the sale by itself
+    reset()
+    look(bought(bear, 42001, 1, 5000, "Band"))
+    MOCK.merchant, MOCK.money = {}, 100000
+    G.db.vendorSell[42001] = 300
+    MOCK.bags = { [0] = { [1] = { id = 42001, count = 1, link = bear } } }
+    MOCK.now = MOCK.now + 60
+    MOCK.fire("MERCHANT_SHOW")
+    MOCK.bags[0][1] = nil; MOCK.money = MOCK.money + 300
+    MOCK.fire("BAG_UPDATE_DELAYED")
+    check("buyback: sold first", #L:Flips() == 1 and L:Flips()[1].left == 0)
+    MOCK.buyback = { { link = bear, price = 300, count = 1 } }
+    BuybackItem(1)
+    MOCK.fire("BAG_UPDATE_DELAYED")
+    check("buyback: nothing until it arrives", L:Flips()[1].left == 0)
+    MOCK.bags[0][1] = { id = 42001, count = 1, link = bear }; MOCK.money = MOCK.money - 300
+    MOCK.fire("BAG_UPDATE_DELAYED")
+    check("buyback: unsold again, totals even", L:Flips()[1].left == 1 and L:Totals() == 0)
+    MOCK.bags[0][1] = nil; MOCK.money = MOCK.money + 300
+    MOCK.fire("BAG_UPDATE_DELAYED")
+    check("buyback: selling it again counts once", L:Totals() == 300)
+    MOCK.fire("MERCHANT_CLOSED")
+
+    -- clicking the status
+    G.UI:Show("ledger")
+    local page, view, list = G.UI.pages.ledger, nil, nil
+    for _, c in ipairs({ page:GetChildren() }) do
+      if c._text == "Transactions" then view = c end
+      if c.columns and c.columns[9] then list = c end
+    end
+    view:Click()
+    local row = list.rows[1]
+    row.buttons[9]:Click()
+    check("status: first click only asks", row.cells[9]._text:find("Restore?", 1, true) ~= nil and L:Totals() == 300, row.cells[9]._text)
+    MOCK.flush(5)
+    check("status: the question goes away", row.cells[9]._text:find("Sold (vendor)", 1, true) ~= nil, row.cells[9]._text)
+    row.buttons[9]:Click(); row.buttons[9]:Click()
+    check("status: second click restores", row.cells[9]._text:find("Not sold yet", 1, true) ~= nil and L:Totals() == 0, row.cells[9]._text)
+    row.buttons[9]:Click()
+    check("status: nothing to restore, nothing happens", row.cells[9]._text:find("Not sold yet", 1, true) ~= nil)
+    view:Click(); view:Click()
+    MOCK.bags = {}
+  end
+
   -- goods sold in parts, across two purchases
   reset()
   look(bought(silk, 42002, 10, 1000, "Silk Cloth"))

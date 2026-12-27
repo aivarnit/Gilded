@@ -108,6 +108,10 @@ C_MerchantFrame = { GetItemInfo = function(i) local m = MOCK.merchant[i]; return
 function GetMerchantItemMaxStack() return 20 end
 function BuyMerchantItem(i, q) MOCK.calls[#MOCK.calls + 1] = "vbuy:" .. MOCK.merchant[i].id .. "x" .. (q or 1) end
 
+function BuybackItem(slot) MOCK.calls[#MOCK.calls + 1] = "buyback:" .. slot end
+function GetBuybackItemInfo(slot) local b = MOCK.buyback[slot]; return "n", "t", b.price, b.count end
+function GetBuybackItemLink(slot) return MOCK.buyback[slot].link end
+
 -- mail: MOCK.inbox = { {invoice={...}, daysLeft=, item={id,count}} }
 function GetInboxNumItems() return #MOCK.inbox end
 function GetInboxInvoiceInfo(i) local m = MOCK.inbox[i]; if m and m.invoice then return unpack(m.invoice) end end

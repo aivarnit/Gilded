@@ -111,7 +111,10 @@ Ledger         Everything you bought and sold: AH sales (after the cut), AH
                listings that expired or were cancelled, the price that breaks even
                (it covers all that and the AH cut), what you got and the profit.
                Hover one for details. Right-click
-               something you kept or used to take it off the list. In
+               something you kept or used to take it off the list. If you got
+               something back that you sold to a vendor, click its "Sold (vendor)"
+               status twice to make it unsold again (vendor buyback does that by
+               itself). In
                "Transactions", Shift+right-click removes a wrong entry. AH sales and buys are read from the mail Blizzard sends
                you. Open your mailbox and it books them automatically, even if
                another mail addon loots them.
