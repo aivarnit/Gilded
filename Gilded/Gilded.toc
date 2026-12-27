@@ -20,6 +20,7 @@ Names.lua
 Buyer.lua
 Seller.lua
 Crafting.lua
+CraftPanel.lua
 Ledger.lua
 Tooltip.lua
 UI.lua

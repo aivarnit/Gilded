@@ -84,6 +84,9 @@ Crafting       Every recipe you know (open each profession window once so Gilded
                Pick a recipe, set "Crafts", then click "Add mats to shopping list".
                Untick "Known recipes only" to see every recipe in the game (needs
                live prices).
+               The game's own profession window also shows "To craft" (what the
+               mats cost) and "Profit" (selling on the AH, after the AH cut) under
+               the reagents. Hover them for the details.
 
 Shopping       Mats you still need (it counts what's in your bags and bank).
                Left-click an item to buy it on the AH. It pays up to the current
