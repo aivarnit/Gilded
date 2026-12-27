@@ -1701,6 +1701,29 @@ do
   check("csv: lost deposit", L:CSV():find('Lost deposit,"Band of the Bear",1,-1200,"expired"', 1, true) ~= nil, L:CSV())
   check("csv: flips", L:FlipsCSV():find(',5000,1600,2,400,7600,1000,Sold,', 1, true) ~= nil, L:FlipsCSV())
 
+  -- the Sell tab's minimum covers lost deposits too
+  do
+    local S = G.Seller
+    local vkey = G.KeyFromLink(bear)
+    reset()
+    G.RememberName(vkey, "Band of the Bear", 2)
+    MOCK.bags = { [0] = { [1] = { id = 42001, count = 1, link = bear } } }
+    look(bought(bear, 42001, 1, 5000, "Band"))
+    check("sell: break-even before any loss", S:Row(vkey).breakEven == math.ceil(5000 / 0.95), S:Row(vkey).breakEven)
+    post(bear, 3, 9000); MOCK.now = MOCK.now + 25 * HOUR
+    look(back("expired", bear, 42001, 1))
+    G.Scanner.listings = { [vkey] = { { 3000, 1 } } }
+    local row = S:Row(vkey)
+    check("sell: break-even includes the lost deposit", row.lost == 1200 and row.breakEven == math.ceil(6200 / 0.95) and row.breakEven == L.BreakEven(flip("Band of the Bear")), row.breakEven)
+    check("sell: never suggests less than that", not row.price or row.price >= row.breakEven, row.price)
+    S.key, S.price, S.qty = vkey, 6000, 1; S:Reprice(); S.price = 6000
+    check("sell: warns between the price paid and break-even", S:Info().loss and math.abs(S:Info().profit - (5700 - 6200)) < 1)
+    S:Clear()
+    flip("Band of the Bear").buy.kept = true; G:Fire("LEDGER_UPDATED")
+    check("sell: a kept item has no lost deposits to win back", S:Row(vkey).lost == 0)
+    MOCK.bags, G.Scanner.listings = {}, {}
+  end
+
   -- two names of one item, sold under the plain name: the price tells them apart
   reset()
   look(bought(bear, 42001, 1, 1000, "Band"), bought(owl, 42001, 1, 2000, "Band"))
@@ -1841,6 +1864,9 @@ do
       for _, c in ipairs(row.cells) do check("flip cell filled", c._text ~= nil and c._text ~= "") end
     end
   end
+  local breakEven = flips.columns[6]
+  check("break-even has its own column", breakEven.title == "Break even" and breakEven.sort(flips.data[1]) ~= nil)
+  check("break-even rounds up", breakEven.text({ left = 1, qty = 1, paid = 1234500, lost = 0, got = 0 }):find("^|cffe6b422130|") ~= nil, breakEven.text({ left = 1, qty = 1, paid = 1234500, lost = 0, got = 0 }))
   local first = flips.rows[1]
   local buy = first.data.buy
   first:Click("RightButton")
