@@ -13,6 +13,8 @@ end
 MOCK.shift = false
 MOCK.ctrl = false
 IsControlKeyDown = function() return MOCK.ctrl end
+MOCK.alt = false
+IsAltKeyDown = function() return MOCK.alt end
 IsShiftKeyDown = function() return MOCK.shift end
 UISpecialFrames = {}
 DEFAULT_CHAT_FRAME = { AddMessage = function(_, m) MOCK.chat = MOCK.chat or {}; table.insert(MOCK.chat, m) end }

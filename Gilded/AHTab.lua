@@ -101,6 +101,31 @@ function A:Undock(hide)
   if hide then f:Hide() end
 end
 
+-- Put a name in the auction house's own search box, ready for Enter or its Search button.
+function A:Search(name)
+  local ah = ahFrame()
+  if not (G.Scanner.ahOpen and ah and ah.SetSearchText) then G:Print("open the auction house to search for an item.") return end
+  if not name then G:Print("that item's name is still loading. Try again in a moment.") return end
+  -- docked, Gilded covers the search box: move it beside the auction house
+  local wasDocked = self.docked
+  if wasDocked then
+    self:Undock(false)
+    G.UI:PlaceForAH()
+  end
+  -- a category picked earlier would hide items of any other kind
+  local cats = ah.GetCategoriesList and ah:GetCategoriesList()
+  if cats and cats.SetSelectedCategory then cats:SetSelectedCategory(nil) end
+  -- it only takes text while the Buy tab is up
+  if not ah:SetSearchText(name) then
+    ah:SetDisplayMode(AuctionHouseFrameDisplayMode.Buy)
+    ah:SetSearchText(name)
+  end
+  -- docking cleared the highlight on the auction house's own tab
+  if wasDocked and PanelTemplates_UpdateTabs then pcall(PanelTemplates_UpdateTabs, ah) end
+  local box = ah.SearchBar and ah.SearchBar.SearchBox
+  if box then box:SetFocus() end
+end
+
 function A:Create()
   local ah = ahFrame()
   if not ah or self.tab then return end

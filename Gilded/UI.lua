@@ -35,6 +35,16 @@ local function ledgerCell(itemID, name)
   return cell
 end
 
+-- The plain item name behind a list row, as you'd type it into the auction house search.
+function UI.RowName(d)
+  local id = d.itemID or d.key or d.out or d.item or (type(d[1]) == "number" and d[1]) or nil
+  local plain = id and select(2, G.ItemName(id))
+  -- in Named Gear rows, name is only the "of the Bear" part
+  local full = not d.key and d.name or nil
+  if plain and full and #full > #plain and full:sub(1, #plain) == plain then return full end
+  return plain or full
+end
+
 -- Short form of a price to sell at, rounded up: rounding down would mean a loss.
 local function atLeast(copper)
   local step = copper >= 1000000 and 10000 or copper >= 10000 and 100 or 1
@@ -238,6 +248,11 @@ local function List(parent, columns, onClick, onEnter)
       end
       r:SetScript("OnClick", function(btn, mouse)
         if btn.data then
+          -- Shift+click any row: put the item's name in the auction house search
+          if mouse == "LeftButton" and IsShiftKeyDown() then
+            G.AHTab:Search((self.rowName or UI.RowName)(btn.data))
+            return
+          end
           self.selected = btn.data
           self:Draw()
           -- Ctrl+click any item row: open its price chart and listings
@@ -255,6 +270,7 @@ local function List(parent, columns, onClick, onEnter)
         GameTooltip:SetOwner(btn, "ANCHOR_RIGHT")
         if onEnter then onEnter(btn.data, GameTooltip)
         elseif btn.data.itemID then G.SetTooltipItem(GameTooltip, btn.data.itemID) end
+        if G.Scanner.ahOpen then GameTooltip:AddLine(GRAY .. "Shift+click to put its name in the auction house search.|r", 1, 1, 1, true) end
         GameTooltip:Show()
       end)
       r:SetScript("OnLeave", function() GameTooltip:Hide() end)
@@ -965,7 +981,7 @@ UI.builders.ahflips = function(page)
         if d < 1 then return color .. math.max(1, math.floor(d * 24 + 0.5)) .. "h|r" end
         return color .. (math.floor(d * 10 + 0.5) / 10) .. "d|r" end, sort = function(r) return r[13] end },
   }, function(r)
-    if IsShiftKeyDown() then
+    if IsAltKeyDown() then
       G.Buyer:Start(r[1], { maxUnit = math.floor(r[8]) + 1, qty = r[2], reason = "ahflip" })
     else
       G.ItemView:Open(r[1], { dealMax = r[8], resale = r[4], source = "ahflip" })
@@ -979,7 +995,7 @@ UI.builders.ahflips = function(page)
     tt:AddDoubleLine("Buy " .. r[2] .. " at or under " .. G.Money(r[8]), G.Money(r[7]), 1, 1, 1, 1, 1, 1)
     tt:AddDoubleLine("Profit after AH cut", GREEN .. G.Money(r[5]) .. "|r  (" .. G.Money(each(r)) .. " each)", 1, 1, 1, 1, 1, 1)
     if r[14] then tt:AddDoubleLine("Sells", G.Prices.FmtCount(r[14]) .. " a day", 1, 1, 1, 1, 1, 1) end
-    tt:AddLine(GRAY .. "Click for the price chart and listings. Shift+click to buy the deals now.|r", 1, 1, 1, true)
+    tt:AddLine(GRAY .. "Click for the price chart and listings. Alt+click to buy the deals now.|r", 1, 1, 1, true)
     tt:AddLine(GRAY .. "Not counted: the relisting deposit.|r", 1, 1, 1, true)
   end)
   list:SetPoint("TOPLEFT", 0, -74)
@@ -1091,7 +1107,7 @@ UI.builders.names = function(page)
         if not r.sold then return (r.miss.nosales and RED or GRAY) .. "?|r" end
         return (G.Prices:SalesCell(r.key, r.listed)) end, sort = function(r) return r.sold end },
   }, function(r)
-    if IsShiftKeyDown() then
+    if IsAltKeyDown() then
       G.Buyer:Start(r.key, { maxUnit = math.floor(math.max(r.maxBuy, r.cheapest)) + 1, qty = 1, reason = "names", deal = r.deal })
     else
       G.ItemView:Open(r.key, { dealMax = math.max(r.maxBuy, r.cheapest), resale = r.resale, source = "names", deal = r.deal })
@@ -1128,7 +1144,7 @@ UI.builders.names = function(page)
     end
     if not r.deposit then tt:AddLine(GRAY .. "Deposit unknown: open the auction house with a piece of unbound gear in your bags.|r", 1, 1, 1, true) end
     tt:AddLine(GRAY .. "Price data says how well the price is known, not whether it will sell. High needs 3 or more past days of this exact item at about the same price.|r", 1, 1, 1, true)
-    tt:AddLine(GRAY .. "An estimate from asking prices, not a promise. Click for the chart and listings. Shift+click to buy one.|r", 1, 1, 1, true)
+    tt:AddLine(GRAY .. "An estimate from asking prices, not a promise. Click for the chart and listings. Alt+click to buy one.|r", 1, 1, 1, true)
   end)
   list:SetPoint("TOPLEFT", 0, -74)
   list:SetPoint("BOTTOMRIGHT", 0, 0)
