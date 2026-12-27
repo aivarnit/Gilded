@@ -1544,7 +1544,7 @@ do
     for _, e in ipairs(G.db.ledger) do if e.kind == (kind or "ahsale") and e.item == 41000 then n = n + 1 end end
     return n
   end
-  local function reset() G.db.ledger, G.db.ledgerSeen = {}, {}; look() end
+  local function reset() G.db.ledger, G.db.mailSeen = {}, {}; look() end
 
   reset()
   local a, b = mail(MOCK.now - 1800), mail(MOCK.now - 1200)
@@ -1662,7 +1662,7 @@ do
   local function sold(name, n, gross, deposit) return { at = MOCK.now, invoice = { "seller", name, "Bob", gross, gross, deposit, gross * 0.05, 0, 0, 0, n } } end
   local function back(why, link, id, n, money) return { at = MOCK.now, item = { id, n }, link = link, money = money, subject = "Auction " .. why .. ": " .. link:match("%[(.-)%]") } end
   local function post(link, dur, price) hookedPost.item({ link = link }, dur, 1, nil, price); MOCK.fire("AUCTION_HOUSE_AUCTION_CREATED", 1) end
-  local function reset() G.db.ledger, G.db.ledgerSeen, G.db.posts = {}, {}, {}; look() end
+  local function reset() G.db.ledger, G.db.mailSeen, G.db.posts = {}, {}, {}; look() end
   local function flip(name) for _, r in ipairs(L:Flips()) do if r.name == name then return r end end end
   local function lost() local n, sum = 0, 0; for _, e in ipairs(G.db.ledger) do if e.kind == "ahdeposit" then n, sum = n + 1, sum + e.amount end end return n, sum end
 
@@ -1734,10 +1734,12 @@ do
   look(back("expired", bear, 42001, 1))
   r = flip("Band of the Bear")
   check("unknown deposit is marked", r.unknown and r.lost == 0 and r.tries == 1)
+  AutoLootMailItem(1) -- taken, and no inbox update after it
   -- the game gives the deposit back: nothing lost
   post(bear, 3, 9000); MOCK.now = MOCK.now + 25 * HOUR
   look(back("expired", bear, 42001, 1, 1200))
   check("returned deposit isn't lost", lost() == 1 and #G.db.posts == 0)
+  AutoLootMailItem(1)
   -- another player's mail with that subject
   local fake = back("expired", bear, 42001, 1); fake.canReply = true; fake.at = MOCK.now - 4000
   look(fake)
@@ -1759,9 +1761,49 @@ do
   -- a sale booked by 1.12 is still in the mailbox after updating: don't book it again
   reset()
   MOCK.now = MOCK.now + 9 * HOUR
-  G.db.ledgerSeen["ahsale|Silk Cloth|Bob|950|1"] = { MOCK.now }
+  G.db.ledgerSeen = { ["ahsale|Silk Cloth|Bob|950|1"] = { MOCK.now } }
+  L:MoveMarks()
   look(sold("Silk Cloth", 15, 1000, 0))
   check("no double booking after the update", #G.db.ledger == 0)
+
+  -- the game may not know the buyer's name yet when the mail is first read
+  reset()
+  MOCK.now = MOCK.now + HOUR
+  look(bought(bear, 42001, 1, 70000, "Band"), bought(bear, 42001, 1, 69900, "Band"))
+  local sale = sold("Band of the Bear", 1, 100000, 1200)
+  sale.invoice[3] = nil
+  look(sale)
+  sale.invoice[3] = "Bob"; MOCK.fire("MAIL_INBOX_UPDATE")
+  local function sales() local n = 0; for _, e in ipairs(G.db.ledger) do if e.kind == "ahsale" then n = n + 1 end end return n end
+  check("late buyer name: one sale", sales() == 1, sales())
+  sale.invoice[3] = "Unknown"; MOCK.fire("MAIL_INBOX_UPDATE")
+  check("name gone again: still one sale", sales() == 1, sales())
+  local other = sold("Band of the Bear", 1, 100000, 1200); other.invoice[3] = "Amy"
+  look(sale, other)
+  check("another buyer, same price: a second sale", sales() == 2, sales())
+  -- mailbox opened again hours later, still showing the old days left
+  MOCK.now = MOCK.now + 3 * HOUR
+  MOCK.fire("MAIL_INBOX_UPDATE")
+  check("old days left after hours: nothing new", sales() == 2, sales())
+  look(sale, other)
+  check("and once refreshed", sales() == 2, sales())
+
+  -- entries 1.12.1 counted twice are taken out, real pairs stay
+  reset()
+  local t = MOCK.now - 5 * HOUR
+  local function had(when, amount) table.insert(G.db.ledger, { t = when, kind = "ahsale", item = 42001, name = "Band of the Bear", qty = 1, amount = amount, char = "Tester-Forever" }) end
+  had(t, 95000); had(t + 2, 95000)                 -- one mail, read without and with the name
+  had(t, 50000); had(t + 60, 50000)                -- two mails, two buyers
+  G.db.ledgerSeen = { ["ahsale|Band of the Bear||95000|1"] = { t }, ["ahsale|Band of the Bear|Bob|95000|1"] = { t + 2 },
+    ["ahsale|Band of the Bear|Bob|50000|1"] = { t }, ["ahsale|Band of the Bear|Amy|50000|1"] = { t + 60 } }
+  G.db.ledgerRemoved = nil
+  L:MoveMarks()
+  check("double entry removed, real sales kept", sales() == 3 and L:Totals() == 195000 and #G.db.ledgerRemoved == 1 and G.db.ledgerSeen == nil, L:Totals())
+  L:MoveMarks()
+  check("cleaning up again changes nothing", sales() == 3)
+  sale = sold("Band of the Bear", 1, 100000, 1200); sale.at = t
+  look(sale)
+  check("that mail still isn't new", sales() == 3, sales())
 
   -- the page
   reset()
@@ -1780,6 +1822,17 @@ do
     end
   end
   check("ledger shows the full gear name for older entries", type(tx) == "string" and tx:find("Band of the Owl") ~= nil, tx)
+  for _, c in ipairs({ page:GetChildren() }) do
+    if c.columns and c.columns[2].title == "Type" then
+      local n = #G.db.ledger
+      c.rows[1]:Click("RightButton")
+      check("plain right-click removes nothing", #G.db.ledger == n)
+      local e = c.rows[1].data
+      MOCK.shift = true; c.rows[1]:Click("RightButton"); MOCK.shift = false
+      check("shift+right-click removes the entry", #G.db.ledger == n - 1)
+      table.insert(G.db.ledger, e)
+    end
+  end
   view:Click()
   check("flips view", flips._shown and view._text == "Flips" and filter._text == "All flips" and #flips.data == 2, #flips.data)
   for _, row in ipairs(flips.rows) do
