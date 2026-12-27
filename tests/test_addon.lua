@@ -1011,7 +1011,7 @@ do
   local db, c, S = G.db, G.cdb, G.settings
   local saved = { sync = _G.GildedSyncData, house = c.house, matched = c.matchedHouse, listings = G.Scanner.listings }
   local keep = {}
-  for _, k in ipairs({ "prices", "history", "sales", "cheap", "cheapTime", "syncHistoryTime", "dataHouse", "otherHouses" }) do keep[k] = db[k]; db[k] = nil end
+  for _, k in ipairs({ "prices", "history", "sales", "cheap", "cheapTime", "syncHistoryTime", "dataHouse", "otherHouses", "scansSorted" }) do keep[k] = db[k]; db[k] = nil end
   db.prices, db.history, db.sales = {}, {}, {}
   local rules, side = {}, "Alliance"
   Enum.GameRule = { PvPRuleset = 1, RPRuleset = 2, HardcoreRuleset = 3 }
@@ -1042,9 +1042,27 @@ do
   -- old saved data came from the wrong house (110): put aside, not mixed in and not lost
   S.matchedHouse = 110
   db.prices[70001] = { 5, 5, 5, time() }
+  db.history[70001] = { [G.Day() - 1] = { 5, 5 } }
+  local bear = G.VariantKey(70001, 9)
+  db.prices[bear], db.history[bear] = { 50, 50, 1, time() }, { [G.Day() - 1] = { 60, 60 } }
   G.Prices:FollowHouse()
-  check("wrong house's data put aside", db.dataHouse == 111 and next(db.prices) == nil and db.otherHouses[110].prices[70001][1] == 5)
+  check("named gear is kept, history too", db.prices[bear] and db.history[bear][G.Day() - 1][1] == 60)
+  check("wrong house's data put aside", db.dataHouse == 111 and db.otherHouses[110].history[70001] ~= nil and db.history[70001] == nil)
+  check("but the scan itself wasn't the wrong part", db.prices[70001] and db.prices[70001][1] == 5)
   db.prices[70001] = { 1000, 1000, 1, time() - 1 }
+  -- already upgraded, with the data still aside: brought back once, unless it belongs there
+  local function b36(n) local d, s = "0123456789abcdefghijklmnopqrstuvwxyz", ""
+    while n > 0 do local r = n % 36; s = d:sub(r + 1, r + 1) .. s; n = (n - r) / 36 end; return s end
+  local function hist(p) local o = {}; for i = 1, 60 do o[71000 + i] = b36(G.Day()) .. "." .. b36(p) .. ".." .. b36(3) end; return o end
+  _G.GildedHistoryData = { houses = { [110] = hist(700), [111] = hist(200) } }
+  local function aside(p) local o = {}; for i = 1, 60 do o[71000 + i] = { p, p, 3, time() } end; return o end
+  db.scansSorted, db.otherHouses[110] = nil, { prices = aside(700), history = {}, sales = {} }
+  G.Prices:FollowHouse()
+  check("scans from the other house stay there", db.prices[71001] == nil and db.otherHouses[110].prices[71001] ~= nil)
+  db.scansSorted, db.otherHouses[110] = nil, { prices = aside(200), history = {}, sales = {}, cheap = { [71001] = { 200, 3 } }, cheapTime = time() }
+  G.Prices:FollowHouse()
+  check("this house's scans come back", db.prices[71001][1] == 200 and db.cheap[71001][1] == 200 and next(db.otherHouses[110].prices) == nil)
+  _G.GildedHistoryData = nil
   -- a Blackwater scan switches over, the next one at home switches back
   G.Prices:AutoMatch(seen(9000, 40))
   check("Blackwater recognized", G.Prices:ActiveHouse() == 117 and db.prices[70001] == nil)
@@ -1067,7 +1085,7 @@ do
   check("a Blackwater pick is kept", c.house == 117 and G.Prices:ActiveHouse() == 117)
   S.house, S.matchedHouse = "auto", nil
   C_GameRules, UnitFactionGroup, Enum.GameRule = nil, nil, nil
-  for _, k in ipairs({ "prices", "history", "sales", "cheap", "cheapTime", "syncHistoryTime", "dataHouse", "otherHouses" }) do db[k] = keep[k] end
+  for _, k in ipairs({ "prices", "history", "sales", "cheap", "cheapTime", "syncHistoryTime", "dataHouse", "otherHouses", "scansSorted" }) do db[k] = keep[k] end
   _G.GildedSyncData, c.house, c.matchedHouse, G.Scanner.listings = saved.sync, saved.house, saved.matched, saved.listings
 end
 -- short money

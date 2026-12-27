@@ -118,6 +118,76 @@ end
 -- When a character uses another house, its data is put aside in db.otherHouses and swapped back
 -- later, so characters on different auction houses never mix prices.
 local PER_HOUSE = { "prices", "history", "sales", "cheap", "cheapTime", "syncHistoryTime" }
+
+-- Which auction house were these saved scan prices seen at? Compares each with the shared
+-- history of the day it was scanned. nil when that isn't clear.
+function P:ScanOwner(prices)
+  local d, best, bestScore, second = _G.GildedHistoryData, nil, 0, 0
+  if not (d and d.houses) then return nil end
+  local sample = {}
+  for itemID, row in pairs(prices or {}) do
+    if G.Suffix(itemID) == 0 and row[1] and row[1] > 0 and row[4] then sample[#sample + 1] = { itemID, row[1], G.Day(row[4]) } end
+    if #sample >= 1500 then break end
+  end
+  for id, items in pairs(d.houses) do
+    local n, agree = 0, 0
+    for _, x in ipairs(sample) do
+      for day, market, low in (items[x[1]] or ""):gmatch("(%w+)%.(%w+)%.(%w*)%.%w+") do
+        if tonumber(day, 36) == x[3] then
+          low = tonumber(low ~= "" and low or market, 36)
+          n = n + 1
+          if math.abs(low - x[2]) / x[2] <= 0.10 then agree = agree + 1 end
+          break
+        end
+      end
+    end
+    if n >= 50 then
+      local score = agree / n
+      if score > bestScore then best, bestScore, second = id, score, bestScore
+      elseif score > second then second = score end
+    end
+  end
+  return best and bestScore >= 0.3 and bestScore - second >= 0.08 and best or nil
+end
+
+-- Older versions could take their downloaded prices from the wrong house, but a scan always came
+-- from the house the player stood in. So data put aside under that wrong house still holds real
+-- scans, and all named gear (the download has none). Give those to the house they came from.
+local function rescueScans(own)
+  local db, S = G.db, G.settings
+  if db.scansSorted then return end
+  local old = (S.house ~= "auto" and S.house) or S.matchedHouse
+  local from = old and db.otherHouses and db.otherHouses[old]
+  if not from then
+    if db.dataHouse ~= old then db.scansSorted = true end -- nothing was put aside
+    return
+  end
+  db.scansSorted = true
+  local owner = P:ScanOwner(from.prices) or own
+  if owner == old then return end
+  local to = db
+  if owner ~= db.dataHouse then
+    to = db.otherHouses[owner] or {}
+    db.otherHouses[owner] = to
+  end
+  for _, k in ipairs({ "prices", "history", "sales" }) do to[k], from[k] = to[k] or {}, from[k] or {} end
+  for itemID, row in pairs(from.prices) do
+    local have = to.prices[itemID]
+    if not have or (have[4] or 0) < (row[4] or 0) then to.prices[itemID] = row end
+  end
+  for itemID, list in pairs(from.sales) do to.sales[itemID] = to.sales[itemID] or list end
+  if (from.cheapTime or 0) > (to.cheapTime or 0) then to.cheap, to.cheapTime = from.cheap, from.cheapTime end
+  for itemID, days in pairs(from.history) do
+    if G.Suffix(itemID) ~= 0 then -- other items' days are mixed with the wrong house's download
+      local h = to.history[itemID] or {}
+      to.history[itemID] = h
+      for day, v in pairs(days) do h[day] = h[day] or v end
+      from.history[itemID] = nil
+    end
+  end
+  from.prices, from.sales, from.cheap, from.cheapTime = {}, {}, nil, nil
+end
+
 function P:UseHouse(id)
   local db, S = G.db, G.settings
   if not id or db.dataHouse == id then return false end
@@ -139,7 +209,10 @@ function P:UseHouse(id)
 end
 
 function P:FollowHouse()
-  if self:UseHouse(self:WantedHouse() or self:ActiveHouse()) then G:Fire("PRICES_UPDATED") end
+  local id, sorted = self:WantedHouse() or self:ActiveHouse(), G.db.scansSorted
+  local switched = self:UseHouse(id)
+  if id then rescueScans(self:DetectHouse() or id) end
+  if switched or sorted ~= G.db.scansSorted then G:Fire("PRICES_UPDATED") end
 end
 
 -- The pick in Settings used to be shared by all characters, from a list where several houses had
@@ -446,7 +519,11 @@ function P:RecordSyncHistory()
 end
 -- a moment after login, once the game's ruleset can be read
 G:On("PLAYER_LOGIN", function()
-  C_Timer.After(5, function() movePick(); P:FollowHouse(); P:RecordSyncHistory() end)
+  C_Timer.After(5, function() 
+    movePick(); P:FollowHouse(); P:RecordSyncHistory()
+    local problem = P:HouseProblem()
+    if problem then G:Print("|cffff5555no live prices:|r " .. problem .. ".") end
+  end)
 end)
 
 -- ---------------------------------------------------------------- sales speed

@@ -210,6 +210,9 @@ def base_id(key):
 # Every field Blizzard sends about an auctioned item, with how often it was set. Logged once per
 # run: named gear needs "rand" (or whatever Blizzard calls it), and this shows if it's there.
 item_fields = {}
+# Named gear ("of the Bear") carries its name as a code in bonus_lists. Count the codes, to learn
+# which are names before the feed prices each name separately: {number of codes: listings}, {code: listings}
+bonus_counts, bonus_codes = {}, {}
 
 
 def collect_listings(payload, into, auctions=None):
@@ -219,6 +222,11 @@ def collect_listings(payload, into, auctions=None):
         for field, value in item.items():
             if value:
                 item_fields[field] = item_fields.get(field, 0) + 1
+        bonuses = item.get("bonus_lists") or []
+        if bonuses:
+            bonus_counts[len(bonuses)] = bonus_counts.get(len(bonuses), 0) + 1
+            for b in bonuses:
+                bonus_codes[b] = bonus_codes.get(b, 0) + 1
         if item_id:
             item_id = variant_key(item_id, item.get("rand"))
         qty = a.get("quantity") or 1
@@ -777,6 +785,10 @@ def collect_houses(api, ruleset, wanted="all", use_state=False):
             f" (HTTP {'/'.join(str(x) for x in statuses)})")
     if item_fields:
         log("Item fields from Blizzard: " + ", ".join(f"{k} ({n})" for k, n in sorted(item_fields.items())))
+    if bonus_codes:
+        top = sorted(bonus_codes.items(), key=lambda kv: -kv[1])
+        log(f"Bonus codes per listing: {dict(sorted(bonus_counts.items()))}; {len(top)} different; "
+            f"12754 'of the Defender': {bonus_codes.get(12754, 0)}; most common: {top[:60]}")
     if use_state and changed:
         save_json("state.json", state)
     return raw, changed
