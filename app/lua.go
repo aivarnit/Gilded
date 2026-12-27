@@ -59,6 +59,9 @@ func WriteSyncData(f *Feed, house, path string) error {
 	if f.SalesSince > 0 {
 		p(" salesSince = %d,", f.SalesSince)
 	}
+	if f.NamedSince > 0 {
+		p(" namedSince = %d,", f.NamedSince)
+	}
 	p("\n")
 	p("  houses = {\n")
 	for _, hid := range sortedKeys(f.Houses) {
@@ -67,17 +70,21 @@ func WriteSyncData(f *Feed, house, path string) error {
 		}
 		h := f.Houses[hid]
 		p("    [%s] = { name = %s, items = {\n", hid, luaStr(houseName(f.Region, hid, h.Name)))
-		for _, id := range sortedKeys(h.Items) {
-			if !isNumericKey(id) {
-				continue
+		rows := func(items map[string][]float64) {
+			for _, id := range sortedKeys(items) {
+				if !isNumericKey(id) {
+					continue
+				}
+				parts := make([]string, len(items[id]))
+				for i, v := range items[id] {
+					parts[i] = luaNum(v)
+				}
+				p("      [%s]={%s},\n", id, strings.Join(parts, ","))
 			}
-			row := h.Items[id]
-			parts := make([]string, len(row))
-			for i, v := range row {
-				parts[i] = luaNum(v)
-			}
-			p("      [%s]={%s},\n", id, strings.Join(parts, ","))
 		}
+		rows(h.Items)
+		p("    }, named = {\n")
+		rows(h.Named)
 		p("    } },\n")
 	}
 	p("  },\n  vendorSell = {\n")

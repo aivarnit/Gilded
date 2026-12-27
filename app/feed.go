@@ -18,6 +18,7 @@ type Feed struct {
 	Ruleset     int                  `json:"ruleset"`
 	RulesetName string               `json:"rulesetName"`
 	SalesSince  int64                `json:"salesSince"` // when sales tracking started (0 = not tracked)
+	NamedSince  int64                `json:"namedSince"` // the same for gear by name
 	Houses      map[string]FeedHouse `json:"houses"`
 	VendorSell  map[string]float64   `json:"vendorSell"`
 	Recipes     map[string]Recipe    `json:"recipes"`
@@ -26,6 +27,7 @@ type Feed struct {
 type FeedHouse struct {
 	Name  string               `json:"name"`
 	Items map[string][]float64 `json:"items"` // min, market, qty, flipQty, flipProfit[, soldLastHour, soldLast24h]
+	Named map[string][]float64 `json:"named"` // gear by name ("of the Bear"): the same columns, then the second cheapest price
 }
 
 type Recipe struct {

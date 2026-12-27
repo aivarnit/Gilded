@@ -325,16 +325,26 @@ function G.AuctionUnits(key, quantity)
   return 1
 end
 
+-- A link for a named piece: the one we saw, or one built from its codes. In WoW: Forever the name
+-- is the link's only bonus ID (item:10159::::::::60:1486::1:1:12754 = Mercurial Cloak of the Defender).
+function G.VariantLink(key)
+  local seen = G.db and G.db.variantLinks and G.db.variantLinks[key]
+  if seen then return seen end
+  local name = G.Suffix(key)
+  if name > 0 then return ("item:%d::::::::::::1:%d"):format(G.BaseID(key), name) end
+end
+
 -- Show an item (or variant) in a tooltip.
 function G.SetTooltipItem(tt, key)
-  local link = key and key >= VKEY and G.db and G.db.variantLinks and G.db.variantLinks[key]
+  local link = key and key >= VKEY and G.VariantLink(key)
   if link and tt.SetHyperlink then tt:SetHyperlink(link) else tt:SetItemByID(G.BaseID(key)) end
 end
 
 function G.ItemInfo(itemID)
   if not itemID then return end
   if itemID >= VKEY then
-    local link = G.db and G.db.variantLinks and G.db.variantLinks[itemID]
+    -- named gear from the download has no link yet: build the one the game uses for it
+    local link = G.VariantLink(itemID)
     if link then
       local r = { GetItemInfoCompat(link) }
       if r[1] then return unpack(r) end

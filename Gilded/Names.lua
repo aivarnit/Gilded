@@ -1,7 +1,7 @@
 -- Gilded: what the name on random-enchantment gear is worth ("of the Bear", "of Healing"...).
 -- The same wand can sell for 7g with one name and 36g with another, and most combinations are
 -- too rare to have a price history of their own. So Gilded learns two things from every piece
--- of named gear you've scanned:
+-- of named gear you've scanned or downloaded:
 --   * what each piece is worth, whatever its name;
 --   * how much each name multiplies that, separately for each kind of gear (cloth, wands...).
 -- Together they give a price for a combination that has hardly ever been listed. Everything
@@ -57,6 +57,57 @@ function N.NameOf(key)
   return name
 end
 
+-- ---------------------------------------------------------------- downloaded gear
+-- Named gear for sale in the download, for the auction house in use: { [key] = row } or nil.
+local function downloaded()
+  local s, house = _G.GildedSyncData, G.Prices:ActiveHouse()
+  local h = s and house and s.houses[house]
+  return h and h.named and next(h.named) and h.named or nil, s, house
+end
+
+-- What's for sale: your last scan, or the download when that's newer. The download only has the
+-- two cheapest copies. Returns { [key] = { {price, qty}, ... } }, "scan" | "sync", time.
+local fromSync, fromSyncOf = nil, nil
+function N.Listings()
+  local own, ownTime = G.Scanner:CurrentListings(), G.db.cheapTime or 0
+  local named, s, house = downloaded()
+  local source = G.settings.source
+  if not named or (source == "scan" and next(own)) or (source ~= "sync" and next(own) and ownTime >= (s.time or 0)) then
+    return own, "scan", ownTime
+  end
+  local of = tostring(s) .. tostring(house)
+  if fromSyncOf ~= of then
+    fromSync, fromSyncOf = {}, of
+    for key, row in pairs(named) do
+      local l = { { row[1], 1 } }
+      if (row[8] or 0) > 0 then l[2] = { row[8], 1 } end
+      fromSync[key] = l
+    end
+  end
+  return fromSync, "sync", s.time
+end
+
+-- The download has codes, not names. Ask the game what each new code is called, using a few
+-- pieces that carry it; pieces it hasn't loaded yet are requested and tried again.
+local tries = 0
+function N:LearnCodes()
+  local named = downloaded()
+  if not named then return end
+  G.db.suffixNames = G.db.suffixNames or {}
+  local asked, missing, learned = {}, false, false
+  for key in pairs(named) do
+    local code = G.Suffix(key)
+    if not G.db.suffixNames[code] and (asked[code] or 0) < 3 then
+      asked[code] = (asked[code] or 0) + 1
+      if N.NameOf(key) then learned = true else missing = true; G.RequestItem(key) end
+    end
+  end
+  if learned then G:Fire("PRICES_UPDATED") end
+  tries = tries + 1
+  if missing and tries < 10 then C_Timer.After(3, function() N:LearnCodes() end) end
+end
+G:On("PLAYER_LOGIN", function() C_Timer.After(5, function() tries = 0; N:LearnCodes() end) end)
+
 -- "Armor:Cloth", "Weapon:Wand": a name can be great on cloth and worthless on plate.
 local instant = (C_Item and C_Item.GetItemInfoInstant) or GetItemInfoInstant
 local function kindOf(base)
@@ -86,18 +137,22 @@ function N:Build()
   if model then return model end
   local M = { obs = {}, byBase = {}, byName = {}, pooled = {}, mult = {}, pieces = 0, names = 0 }
   local cutoff, today = time() - MAX_AGE, G.Day()
+  local keys = {}
   for key, row in pairs(G.db.prices) do
-    if G.Suffix(key) ~= 0 and row[4] and row[4] >= cutoff then
-      local name = N.NameOf(key)
-      local price, src, days = G.Prices:Reference(key)
-      if name and price and price > 0 then
-        local base = G.BaseID(key)
-        local o = { key = key, base = base, name = name, kind = kindOf(base), log = math.log(price),
-                    own = src == "history" and price or nil, days = days or 0 }
-        o.group = o.kind .. "|" .. name
-        M.obs[key] = o
-        push(M.byBase, base, o)
-      end
+    if G.Suffix(key) ~= 0 and row[4] and row[4] >= cutoff then keys[key] = true end
+  end
+  for key in pairs(downloaded() or {}) do keys[key] = true end
+  for key in pairs(keys) do
+    local name = N.NameOf(key)
+    local price, src, days
+    if name then price, src, days = G.Prices:Reference(key) end
+    if price and price > 0 then
+      local base = G.BaseID(key)
+      local o = { key = key, base = base, name = name, kind = kindOf(base), log = math.log(price),
+                  own = src == "history" and price or nil, days = days or 0 }
+      o.group = o.kind .. "|" .. name
+      M.obs[key] = o
+      push(M.byBase, base, o)
     end
   end
   -- a piece seen under one name only says nothing about what names are worth
@@ -150,8 +205,9 @@ function N:Build()
     for _, list in pairs(lists) do
       table.sort(list, function(a, b) return a.resid < b.resid end)
       local seen, n = {}, 0
-      for _, o in ipairs(list) do
-        if not seen[o.base] then seen[o.base] = true; n = n + 1 end
+      for i, o in ipairs(list) do
+        if not seen[o.base] then seen[o.base] = {}; n = n + 1 end
+        table.insert(seen[o.base], i) -- where each piece sits, so it can be left out quickly
       end
       list.pieces, list.seen = n, seen
     end
@@ -168,19 +224,13 @@ local function nameValue(list, skipBase)
   if not list then return nil, 0 end
   local pieces = list.pieces - (list.seen[skipBase] and 1 or 0)
   if pieces < MIN_NAME then return nil, pieces end
-  local n = #list
-  if list.seen[skipBase] then
-    for i = 1, #list do if list[i].base == skipBase then n = n - 1 end end
+  local skip = list.seen[skipBase] or {}
+  local n = #list - #skip
+  local function nth(i) -- the i-th one that isn't skipBase
+    for _, at in ipairs(skip) do if at <= i then i = i + 1 else break end end
+    return list[i].resid
   end
-  local lo, hi, at, first = math.floor((n + 1) / 2), math.floor(n / 2) + 1, 0, nil
-  local m
-  for i = 1, #list do
-    if list[i].base ~= skipBase then
-      at = at + 1
-      if at == lo then first = list[i].resid end
-      if at == hi then m = (first + list[i].resid) / 2; break end
-    end
-  end
+  local m = (nth(math.floor((n + 1) / 2)) + nth(math.floor(n / 2) + 1)) / 2
   if m > 0 then m = m * pieces / (pieces + 2) end
   return m, pieces
 end
@@ -293,7 +343,7 @@ function N:Suffixes()
   end
   for name in pairs(G.settings.names.suffixes) do add(name, 0) end
   for _, name in pairs(G.db.suffixNames or {}) do add(name, 0) end
-  for key, listings in pairs(G.Scanner:CurrentListings()) do
+  for key, listings in pairs((N.Listings())) do
     if G.Suffix(key) ~= 0 then
       local n = 0
       for _, l in ipairs(listings) do n = n + l[2] end
@@ -313,7 +363,7 @@ function N:Deals()
   local F = G.settings.names
   local cut, minGain = G.settings.ahCut or 0.05, G.settings.minFlipProfit or 0
   local out, hidden = {}, { unknown = 0, price = 0, profit = 0, conf = 0, rival = 0, nosales = 0, slowsales = 0 }
-  local current = G.Scanner:CurrentListings()
+  local current, from = N.Listings()
   -- the same name on the same piece competes, even when the client uses two ids for it
   local rivals = {}
   for key, listings in pairs(current) do
@@ -364,7 +414,7 @@ function N:Deals()
           if misses == 0 or (F.near and misses == 1) then
             out[#out + 1] = { key = key, name = N.NameOf(key), qty = math.max(qty, 1), cheapest = cheapest, resale = resale,
               net = net, profit = profit, ret = profit / cheapest, deposit = deposit, est = est, conf = est.conf,
-              sold = sold, listed = #known, maxBuy = maxBuy, nextListing = nextListing, miss = miss, near = misses > 0,
+              sold = sold, listed = from == "sync" and math.max(#known, (G.Prices:Get(key) or {}).qty or 0) or #known, maxBuy = maxBuy, nextListing = nextListing, miss = miss, near = misses > 0,
               deal = { resale = resale, known = known } }
           end
         end

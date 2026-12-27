@@ -50,7 +50,9 @@ shopping list are yours alone: copy `WTF\Account\<account>\SavedVariables\Gilded
 with WoW closed.
 
 **Where history comes from:** the price feed adds one entry per item per day, for every auction
-house, and keeps 30 days (`history-us.json.gz` on the feed release). `GildedSync/history-seed.json.gz`
+house, and keeps 30 days (`history-us.json.gz` on the feed release). Gear with a suffix
+("of the Bear") has a price for each suffix since the end of December 2026; with all auction houses
+picked, the app installs the last 7 days of those and 14 of everything else. `GildedSync/history-seed.json.gz`
 is the starting point: prices one player recorded in December 2026.
 
 Open the addon with `/gilded`, the coin button on the minimap, or the **Gilded** tab at the
