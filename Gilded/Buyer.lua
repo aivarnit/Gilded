@@ -180,7 +180,7 @@ function B:Action()
       -- PlaceBid only sends the request; the auction house answers with an event (below)
       local pick, itemID = self.pick, self.itemID
       self.state = "buying"
-      self.sent[pick.auctionID] = { itemID = itemID, qty = pick.qty, cost = pick.cost }
+      self.sent[pick.auctionID] = { itemID = itemID, qty = pick.qty, cost = pick.cost, shop = self.opts.reason == "shop" }
       setStatus("Buying " .. G.ItemName(itemID) .. " x" .. pick.qty .. "...")
       if not pcall(C_AuctionHouse.PlaceBid, pick.auctionID, pick.cost) then
         self.sent[pick.auctionID] = nil
@@ -197,7 +197,7 @@ function B:Action()
     end
   elseif self.state == "confirm" and self.pick then
     C_AuctionHouse.ConfirmCommoditiesPurchase(self.itemID, self.pick.qty)
-    G.Seller:NotePaid(self.itemID, self.pick.cost / self.pick.qty)
+    G.Seller:NotePaid(self.itemID, self.pick.cost / self.pick.qty, self.opts.reason == "shop")
     self.state = "done"
     setStatus("Bought " .. G.ItemName(self.itemID) .. " x" .. self.pick.qty .. ".")
   elseif self.state == "done" then
@@ -210,7 +210,7 @@ G:On("AUCTION_HOUSE_PURCHASE_COMPLETED", function(auctionID)
   local p = auctionID and B.sent[auctionID]
   if not p then return end
   B.sent[auctionID] = nil
-  G.Seller:NotePaid(p.itemID, p.cost / p.qty)
+  G.Seller:NotePaid(p.itemID, p.cost / p.qty, p.shop)
   G.Scanner.bought[p.itemID] = (G.Scanner.bought[p.itemID] or 0) + p.qty
   if (B.state == "buying" or B.state == "idle") and B.pick and B.pick.auctionID == auctionID then
     B.state = "done"

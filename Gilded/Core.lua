@@ -13,6 +13,8 @@ local DEFAULTS = {
   nameToID = {},     -- [lowercase item name] = itemID (used to resolve sale mails)
   recipes = {},      -- [key] = { name, prof, out, outQty, reagents = { [itemID] = qty }, chars = { [charKey] = true } }
   ledger = {},       -- array of { t, kind, item, name, qty, amount, char, src }
+  returned = {},     -- [itemID] = { n, t }: came back from the auction house unsold, not listed again yet
+  neverList = {},    -- [itemID] = true: left out of the listing queue (Lister.lua)
   posts = {},        -- your auctions not sold or returned yet, with their deposits (see Ledger.lua)
   shopping = {},     -- [itemID] = qty wanted
   sales = {},        -- [itemID] = { {t, sold, seconds}, ... } estimated from your scans (24h)
@@ -43,7 +45,8 @@ local DEFAULTS = {
       near = false,        -- also show gear that misses just one of these
       suffixes = {},       -- ["of the Tiger"] = true: only these (empty = all)
     },
-    sellDuration = 3,      -- Sell tab: 1 = 2h, 2 = 8h, 3 = 24h
+    sellDuration = 2,      -- Sell tab: 1 = 2h, 2 = 8h, 3 = 24h
+    autoList = true,       -- line up what you bought to resell, and what came back, when you open the AH
     itemView = true,       -- open Gilded's item window when you pick an item in the AH
     autoScan = true,       -- full scan when you open the AH (if 15 min have passed)
     tooltip = true,
