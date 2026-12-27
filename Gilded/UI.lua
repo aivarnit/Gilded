@@ -143,7 +143,8 @@ local function Check(parent, text, get, set)
   return c
 end
 
--- Scrolling, sortable list. columns = { {title, width, text=function(row), sort=function(row), align} }
+-- Scrolling, sortable list. columns = { {title, width, text=function(row), sort=function(row), align, click} }
+-- click(row) = a plain left click on that cell; return true if it did something, else the row gets it.
 local function List(parent, columns, onClick, onEnter)
   local f = CreateFrame("Frame", nil, parent)
   f.columns, f.rows, f.data, f.offset = columns, {}, {}, 0
@@ -244,6 +245,21 @@ local function List(parent, columns, onClick, onEnter)
         fs:SetJustifyH(col.align or "LEFT")
         fs:SetWordWrap(false)
         r.cells[c] = fs
+        if col.click then
+          local b = CreateFrame("Button", nil, r)
+          b:SetPoint("LEFT", cx, 0)
+          b:SetSize(col.width, ROW_H)
+          b:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+          b:SetScript("OnClick", function(_, mouse)
+            local plain = mouse == "LeftButton" and not IsShiftKeyDown() and not (IsControlKeyDown and IsControlKeyDown())
+            if plain and r.data and col.click(r.data) then return end
+            r:GetScript("OnClick")(r, mouse)
+          end)
+          b:SetScript("OnEnter", function() r:LockHighlight(); r:GetScript("OnEnter")(r) end)
+          b:SetScript("OnLeave", function() r:UnlockHighlight(); r:GetScript("OnLeave")(r) end)
+          r.buttons = r.buttons or {}
+          r.buttons[c] = b
+        end
         cx = cx + col.width + 6
       end
       r:SetScript("OnClick", function(btn, mouse)
@@ -1512,6 +1528,7 @@ UI.builders.ledger = function(page)
   -- one row per purchase: what it cost in all and what came back
   local dash = GRAY .. "-|r"
   local function touched(r) return r.left < r.qty or r.lost > 0 end
+  local restoring -- the purchase whose status was clicked once
   local flipList = List(page, {
     { title = "Bought", width = 46, text = function(r) return date("%b %d", r.t) end, sort = function(r) return r.t end },
     { title = "Item", width = 168, text = function(r) return ledgerCell(r.item, r.name) end, sort = function(r) return r.name or "" end },
@@ -1527,7 +1544,21 @@ UI.builders.ledger = function(page)
     { title = "Received", width = 74, align = "RIGHT", text = function(r) return r.got > 0 and G.MoneyShort(r.got) or dash end, sort = function(r) return r.got end },
     { title = "Profit", width = 74, align = "RIGHT", text = function(r) return touched(r) and not r.kept and colorMoneyShort(r.profit) or dash end,
       sort = function(r) return touched(r) and not r.kept and r.profit or nil end },
-    { title = "Status", width = 88, text = function(r)
+    { title = "Status", width = 88, click = function(r)
+        -- sold to a vendor, but you got it back: the first click asks, the second does it
+        if not r.vendorSales then return end
+        if restoring == r.buy then
+          restoring = nil
+          G.Ledger:Restore(r)
+        else
+          local buy = r.buy
+          restoring = buy
+          C_Timer.After(5, function() if restoring == buy then restoring = nil; if state.view == "flips" then page:Refresh() end end end)
+        end
+        page:Refresh()
+        return true
+      end, text = function(r)
+        if restoring == r.buy then return GOLD .. "Restore?|r" end
         local s = G.Ledger.FlipStatus(r)
         if r.left == 0 then return (r.profit > 0 and GREEN or RED) .. s .. "|r" end
         return (s == "Check mail" and GOLD or s == "Didn't sell" and RED or GRAY) .. s .. "|r" end, sort = G.Ledger.FlipStatus },
@@ -1549,6 +1580,7 @@ UI.builders.ledger = function(page)
       if r.cut > 0 then line("The AH's cut", G.Money(r.cut)) end
       line("Profit", colorMoney(r.profit))
     end
+    if r.vendorSales then tt:AddLine("Got it back from the vendor? Click its status, then click again to restore it.", 1, 0.82, 0, true) end
     if r.left > 0 then
       if r.listed > 0 then line(("Listed now: %d, deposit"):format(r.listed), G.Money(r.risk)) end
       line("Breaks even at, each", G.Money(G.Ledger.BreakEven(r)))

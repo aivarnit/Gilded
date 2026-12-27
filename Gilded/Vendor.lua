@@ -33,6 +33,7 @@ end
 -- ---------------------------------------------------------------- merchant tracking
 local merchantOpen = false
 local snapshot, lastMoney = {}, 0
+local buybacks = {} -- asked for, not in your bags yet: { key, qty, t }
 
 local function bagSlots()
   local bags = { 0, 1, 2, 3, 4 }
@@ -95,6 +96,7 @@ end
 
 G:On("MERCHANT_SHOW", function()
   merchantOpen = true
+  buybacks = {}
   snapshot = countBags()
   lastMoney = GetMoney()
   learnMerchant()
@@ -107,10 +109,34 @@ G:On("MERCHANT_CLOSED", function()
 end)
 function V:IsMerchantOpen() return merchantOpen end
 
+-- Buying something back undoes its sale, once it has really arrived in your bags.
+if hooksecurefunc and type(BuybackItem) == "function" then
+  hooksecurefunc("BuybackItem", function(slot)
+    local key = G.KeyFromLink(GetBuybackItemLink and GetBuybackItemLink(slot))
+    local _, _, _, quantity = GetBuybackItemInfo(slot)
+    if key then buybacks[#buybacks + 1] = { key = key, qty = math.max(quantity or 1, 1), t = time() } end
+  end)
+end
+local function checkBuybacks(now)
+  local arrived = {}
+  for i = #buybacks, 1, -1 do
+    local b = buybacks[i]
+    local got = (now[b.key] or 0) - (snapshot[b.key] or 0) - (arrived[b.key] or 0)
+    if got >= b.qty then
+      arrived[b.key] = (arrived[b.key] or 0) + b.qty
+      G.Ledger:BoughtBack(b.key, b.qty)
+      table.remove(buybacks, i)
+    elseif time() - b.t > 10 then
+      table.remove(buybacks, i) -- refused: bags full or not enough gold
+    end
+  end
+end
+
 -- Sales to a vendor: bags shrank and money went up by about the vendor value.
 G:On("BAG_UPDATE_DELAYED", function()
   if not merchantOpen then return end
   local now = countBags()
+  checkBuybacks(now)
   local money = GetMoney()
   local gained = money - lastMoney
   if gained > 0 then
