@@ -265,7 +265,7 @@ end
 
 -- ---------------------------------------------------------------- open
 -- ctx = { dealMax = copper, resale = copper, source = "ahflip"|"names"|"ah"|"list", noSearch = bool,
---         deal = a Named Gear row's deal, rechecked before buying }
+--         deal = a BoE row's deal, rechecked before buying }
 function IV:Open(itemID, ctx)
   if not itemID then return end
   self.itemID = itemID

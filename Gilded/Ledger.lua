@@ -326,6 +326,42 @@ function L:Remove(entry)
   end
 end
 
+-- Take back qty of a vendor sale: you got the item back and paid the vendor's money back, so it's
+-- as if it was never sold.
+function L:Unsell(entry, qty)
+  if qty >= entry.qty then return self:Remove(entry) end
+  local part = {}
+  for k, v in pairs(entry) do part[k] = v end
+  part.qty, part.amount = qty, math.floor(entry.amount * qty / entry.qty + 0.5)
+  entry.qty, entry.amount = entry.qty - qty, entry.amount - part.amount
+  G.db.ledgerRemoved = G.db.ledgerRemoved or {}
+  table.insert(G.db.ledgerRemoved, part)
+  G:Fire("LEDGER_UPDATED")
+end
+
+-- Bought back from the vendor: undo the newest matching sale(s).
+function L:BoughtBack(key, qty)
+  for i = #G.db.ledger, 1, -1 do
+    local e = G.db.ledger[i]
+    if qty <= 0 then return end
+    if e.kind == "vsale" and e.item == key and e.char == G.CharKey() and e.t > time() - 86400 then
+      local n = math.min(qty, e.qty)
+      self:Unsell(e, n)
+      qty = qty - n
+    end
+  end
+end
+
+-- A flip (row of L:Flips) whose vendor sales you undid, e.g. with Blizzard's item restoration.
+function L:Restore(r)
+  local n = 0
+  for _, s in ipairs(r.vendorSales or {}) do n = n + s.n end
+  if n == 0 then return end
+  -- the row stays unsold: sales from before now that belong to other copies must not move here
+  r.buy.restored, r.buy.soldBefore = time(), r.qty - r.left - n
+  for _, s in ipairs(r.vendorSales) do self:Unsell(s.entry, s.n) end
+end
+
 -- Up to 1.12.1 (db.ledgerSeen) the player's name was part of the fingerprint, so a mail read before
 -- and after the game knew the name was booked twice. Move the marks over, and take out the second
 -- entry where a mark without a name and one with a name are the same mail.
@@ -431,7 +467,7 @@ end
 -- deposits go to the oldest purchase of that item that still has some left.
 -- { buy = ledger entry, t, item, name, qty, left, paid, got = after the cut, cut, lost, tries = listings
 --   that didn't sell, unknown = some deposit isn't known, profit = on what sold, minus lost deposits,
---   done = time the last one sold, kept, listed = how many are listed now, risk = their deposit, mail }
+--   vendorSales = { { entry, n } }, done = time the last one sold, kept, listed = how many are listed now, risk = their deposit, mail }
 function L:Flips(charOnly)
   local list, byName, byBase = {}, {}, {}
   local order = {}
@@ -475,13 +511,20 @@ function L:Flips(charOnly)
     elseif e.kind == "ahsale" or e.kind == "vsale" or e.kind == "ahdeposit" then
       local need = qty
       for _, r in ipairs(matches(e.name, e.item)) do
+        if need <= 0 then break end
         local n = math.min(need, r.left)
-        if n <= 0 then break end
-        if e.kind == "ahdeposit" then
+        if e.kind ~= "ahdeposit" and r.buy.restored and e.t <= r.buy.restored then
+          n = math.max(0, math.min(n, r.buy.soldBefore - (r.qty - r.left)))
+        end
+        if n == 0 then -- restored: not this one's sale
+        elseif e.kind == "ahdeposit" then
           r.lost, r.tries, r.unknown = r.lost + e.amount * n / qty, r.tries + 1, r.unknown or e.unknown
         else
           r.got, r.cut, r.left = r.got + e.amount * n / qty, r.cut + (e.cut or 0) * n / qty, r.left - n
-          if e.kind == "vsale" then r.vendor = true end
+          if e.kind == "vsale" then
+            r.vendorSales = r.vendorSales or {}
+            table.insert(r.vendorSales, { entry = e, n = n })
+          end
           if r.left == 0 then r.done = e.t end
         end
         need = need - n
@@ -542,7 +585,7 @@ end
 
 function L.FlipStatus(r)
   if r.kept then return "Kept" end
-  if r.left == 0 then return r.vendor and "Sold (vendor)" or "Sold" end
+  if r.left == 0 then return r.vendorSales and "Sold (vendor)" or "Sold" end
   if r.mail then return "Check mail" end
   if r.listed > 0 then return "Listed" end
   if r.left < r.qty then return ("%d of %d sold"):format(r.qty - r.left, r.qty) end

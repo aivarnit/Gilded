@@ -281,6 +281,29 @@ function N.SoldPerDay(key)
   return sales.perDay
 end
 
+-- Every suffix worth offering in the filter: ones you've scanned before, ones listed now and
+-- ones already picked. Rows: { name, listed = how many are for sale now }, by name.
+function N:Suffixes()
+  local seen, out = {}, {}
+  local function add(name, n)
+    if not name then return end
+    local r = seen[name]
+    if not r then r = { name = name, listed = 0 }; seen[name] = r; out[#out + 1] = r end
+    r.listed = r.listed + n
+  end
+  for name in pairs(G.settings.names.suffixes) do add(name, 0) end
+  for _, name in pairs(G.db.suffixNames or {}) do add(name, 0) end
+  for key, listings in pairs(G.Scanner:CurrentListings()) do
+    if G.Suffix(key) ~= 0 then
+      local n = 0
+      for _, l in ipairs(listings) do n = n + l[2] end
+      add(N.NameOf(key), n)
+    end
+  end
+  table.sort(out, function(a, b) return a.name < b.name end)
+  return out
+end
+
 -- Named gear listed under its estimated value. Rows: { key, name, qty, cheapest, resale, net,
 -- profit, ret, deposit, est, conf, sold, listed, maxBuy, nextListing, miss = { field = true },
 -- deal = what Recheck needs just before buying }.
@@ -303,8 +326,9 @@ function N:Deals()
   end
   for _, list in pairs(rivals) do table.sort(list) end
 
+  local all = next(F.suffixes) == nil
   for key, listings in pairs(current) do
-    if G.Suffix(key) ~= 0 and #listings > 0 then
+    if G.Suffix(key) ~= 0 and #listings > 0 and (all or F.suffixes[N.NameOf(key) or ""]) then
       local est = self:Estimate(key)
       if not est then hidden.unknown = hidden.unknown + 1
       else

@@ -1297,6 +1297,48 @@ do
   G.UI:Show("names")
   local page = G.UI.pages.names
   check("named gear page renders", not (page.errText and page.errText._shown) and #page.list.data >= 1, page.errText and page.errText:GetText())
+
+  -- suffix filter: tick any number of suffixes, none means all
+  do
+    local pick, rows = page.suffix, function() return page.list.data end
+    local function find(name) for _, x in ipairs(pick.list.data) do if x.name == name then return x end end end
+    local function tick(name)
+      for _, b in ipairs(pick.list.rows) do if b.data and b.data.name == name then b:Click("LeftButton") return true end end
+    end
+    check("tab is called BoE", G.UI.tabButtons.names:GetText() == "BoE")
+    local everything = #rows()
+    check("suffix filter starts on any", pick:GetText() == "Suffix: any" and not pick.box:IsShown())
+    pick:Click()
+    check("suffix list has every name", pick.box:IsShown() and #pick.list.data >= 8 and find("of Healing").listed > 0, #pick.list.data)
+    local sorted = true
+    for i = 2, #pick.list.data do sorted = sorted and pick.list.data[i - 1].name < pick.list.data[i].name end
+    check("suffix list is alphabetical, no doubles", sorted)
+    check("ticking another suffix hides the wand", tick("of the Owl") and row(wand) == nil and pick:GetText() == "of the Owl")
+    local _, hid = N:Deals()
+    local hiddenNow = hid.unknown + hid.conf + hid.profit + hid.rival
+    F.suffixes["of the Owl"] = nil
+    local _, hidAll = N:Deals()
+    check("missed counts only cover the picked suffixes", hiddenNow <= hidAll.unknown + hidAll.conf + hidAll.profit + hidAll.rival)
+    F.suffixes["of the Owl"] = true
+    check("several at once", tick("of Healing") and row(wand) ~= nil and pick:GetText() == "Suffix: 2 picked")
+    local only = true
+    for _, x in ipairs(rows()) do only = only and F.suffixes[x.name] == true end
+    check("page shows only the picked ones", only and #rows() >= 1)
+    check("unticking removes it", tick("of the Owl") and pick:GetText() == "of Healing" and F.suffixes["of the Owl"] == nil)
+    MOCK.shift = true; tick("of Healing"); MOCK.shift = false
+    check("Shift+click ticks too, it isn't an item", next(F.suffixes) == nil)
+    pick.find:SetText("HEAL"); pick.find._scripts.OnTextChanged(pick.find)
+    check("find box narrows the list", #pick.list.data == 1 and find("of Healing") ~= nil, #pick.list.data)
+    pick.find:SetText(""); pick.find._scripts.OnTextChanged(pick.find)
+    F.suffixes["of Nothing Listed"] = true
+    page:Refresh()
+    check("a picked suffix stays in the list when none are for sale", find("of Nothing Listed") and find("of Nothing Listed").listed == 0)
+    check("empty page says it's the suffix filter", #rows() == 0 and page.tip:GetText():find("suffixes you picked") ~= nil, page.tip:GetText())
+    pick.clear:Click()
+    check("show all clears it", next(F.suffixes) == nil and #rows() == everything and pick:GetText() == "Suffix: any")
+    pick.box:Hide()
+  end
+
   G.Buyer:Start(wand, { maxUnit = 50000, qty = 1 })
   MOCK.itemResults[30010] = { { auctionID = 1, buyoutAmount = 100, quantity = 1 } }
   MOCK.fire("ITEM_SEARCH_RESULTS_UPDATED", { itemID = 30010, itemSuffix = 0 })
@@ -1880,6 +1922,79 @@ do
   look(bought(bear, 42001, 1, 1000, "Band"), bought(owl, 42001, 1, 2000, "Band"))
   look(sold("Band", 1, 7000, 1200))
   check("can't tell which: no guess", flip("Band of the Owl").left == 1 and flip("Band of the Bear").left == 1)
+
+  -- sold to a vendor, then got back
+  do
+    local vkey = G.KeyFromLink(bear)
+    local function vendor(n) L:Add("vsale", vkey, n or 1, 300 * (n or 1), "merchant", MOCK.now, "Band of the Bear") end
+    reset()
+    look(bought(bear, 42001, 1, 5000, "Band"))
+    MOCK.now = MOCK.now + 60
+    look(bought(bear, 42001, 1, 4000, "Band"))
+    MOCK.now = MOCK.now + 60; vendor()
+    MOCK.now = MOCK.now + 60; vendor()
+    local fl = L:Flips()
+    check("vendor: both sold", L.FlipStatus(fl[1]) == "Sold (vendor)" and L.FlipStatus(fl[2]) == "Sold (vendor)")
+    L:Restore(fl[1])
+    fl = L:Flips()
+    check("restore: the clicked one is unsold, the other stays sold", fl[1].left == 1 and fl[1].got == 0 and fl[2].left == 0 and fl[2].got == 300, L.FlipStatus(fl[1]))
+    check("restore: the vendor's money is out of the totals", L:Totals() == 300)
+    MOCK.now = MOCK.now + 60
+    look(sold("Band of the Bear", 1, 8000, 1200))
+    check("restore: a later sale counts for it", L:Flips()[1].left == 0 and L.FlipStatus(L:Flips()[1]) == "Sold" and L:Flips()[1].got == 7600)
+    -- one sale of two pieces, one restored
+    reset()
+    look(bought(bear, 42001, 1, 5000, "Band"))
+    MOCK.now = MOCK.now + 60
+    look(bought(bear, 42001, 1, 4000, "Band"))
+    MOCK.now = MOCK.now + 60; vendor(2)
+    L:Restore(L:Flips()[1])
+    fl = L:Flips()
+    check("restore: only its share of a bigger sale", fl[1].left == 1 and fl[2].left == 0 and L:Totals() == 300, L:Totals())
+
+    -- vendor buyback undoes the sale by itself
+    reset()
+    look(bought(bear, 42001, 1, 5000, "Band"))
+    MOCK.merchant, MOCK.money = {}, 100000
+    G.db.vendorSell[42001] = 300
+    MOCK.bags = { [0] = { [1] = { id = 42001, count = 1, link = bear } } }
+    MOCK.now = MOCK.now + 60
+    MOCK.fire("MERCHANT_SHOW")
+    MOCK.bags[0][1] = nil; MOCK.money = MOCK.money + 300
+    MOCK.fire("BAG_UPDATE_DELAYED")
+    check("buyback: sold first", #L:Flips() == 1 and L:Flips()[1].left == 0)
+    MOCK.buyback = { { link = bear, price = 300, count = 1 } }
+    BuybackItem(1)
+    MOCK.fire("BAG_UPDATE_DELAYED")
+    check("buyback: nothing until it arrives", L:Flips()[1].left == 0)
+    MOCK.bags[0][1] = { id = 42001, count = 1, link = bear }; MOCK.money = MOCK.money - 300
+    MOCK.fire("BAG_UPDATE_DELAYED")
+    check("buyback: unsold again, totals even", L:Flips()[1].left == 1 and L:Totals() == 0)
+    MOCK.bags[0][1] = nil; MOCK.money = MOCK.money + 300
+    MOCK.fire("BAG_UPDATE_DELAYED")
+    check("buyback: selling it again counts once", L:Totals() == 300)
+    MOCK.fire("MERCHANT_CLOSED")
+
+    -- clicking the status
+    G.UI:Show("ledger")
+    local page, view, list = G.UI.pages.ledger, nil, nil
+    for _, c in ipairs({ page:GetChildren() }) do
+      if c._text == "Transactions" then view = c end
+      if c.columns and c.columns[9] then list = c end
+    end
+    view:Click()
+    local row = list.rows[1]
+    row.buttons[9]:Click()
+    check("status: first click only asks", row.cells[9]._text:find("Restore?", 1, true) ~= nil and L:Totals() == 300, row.cells[9]._text)
+    MOCK.flush(5)
+    check("status: the question goes away", row.cells[9]._text:find("Sold (vendor)", 1, true) ~= nil, row.cells[9]._text)
+    row.buttons[9]:Click(); row.buttons[9]:Click()
+    check("status: second click restores", row.cells[9]._text:find("Not sold yet", 1, true) ~= nil and L:Totals() == 0, row.cells[9]._text)
+    row.buttons[9]:Click()
+    check("status: nothing to restore, nothing happens", row.cells[9]._text:find("Not sold yet", 1, true) ~= nil)
+    view:Click(); view:Click()
+    MOCK.bags = {}
+  end
 
   -- goods sold in parts, across two purchases
   reset()
