@@ -106,6 +106,20 @@ function IV:BuildPage(page)
   name:SetWordWrap(false)
   sub:SetPoint("RIGHT", price, "LEFT", -16, 0)
   sub:SetWordWrap(false)
+  local function itemName() return UI.RowName({ itemID = IV.itemID }) end
+  local head = CreateFrame("Button", nil, page)
+  head:SetPoint("TOPLEFT", icon)
+  head:SetSize(400, ICON_SIZE)
+  head:SetScript("OnClick", function() if IsShiftKeyDown() then G.AHTab:Search(itemName()) end end)
+  head:SetScript("OnEnter", function(btn)
+    if not IV.itemID then return end
+    GameTooltip:SetOwner(btn, "ANCHOR_RIGHT")
+    G.SetTooltipItem(GameTooltip, IV.itemID)
+    if G.Scanner.ahOpen then GameTooltip:AddLine(GRAY .. "Shift+click to put its name in the auction house search.|r", 1, 1, 1, true) end
+    GameTooltip:Show()
+  end)
+  head:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  self.head = head
 
   -- stat strip
   local strip = CreateFrame("Frame", nil, page)
@@ -241,6 +255,7 @@ function IV:BuildPage(page)
   list:SetPoint("BOTTOMRIGHT", page, "BOTTOMRIGHT", 0, 0)
   list.sortCol, list.sortDesc = 1, false
   list.allowItemView = false -- rows here are listings, not items
+  list.rowName = itemName
   list.rowTint = function(r)
     if r.mine then return 0.9, 0.7, 0.13, 0.08 end
     if IV.ctx and IV.ctx.dealMax and r.unit <= IV.ctx.dealMax then return 0.2, 0.9, 0.5, 0.09 end

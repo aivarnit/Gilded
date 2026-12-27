@@ -760,7 +760,7 @@ local _, why2 = G.Scanner:AHFlips()
 check("history reason counted first", why2.history == 1 and why2.nosales == 0)
 resetF()
 
--- page: filter bar + click opens the item window; shift+click buys
+-- page: filter bar + click opens the item window; alt+click buys
 G.Scanner.ahOpen = true
 G.UI:Show("ahflips")
 local pageList
@@ -776,11 +776,11 @@ check("click opens item window with deal price", opened and opened[1] == 4306 an
 local savedStart = G.Buyer.Start
 local startArgs
 G.Buyer.Start = function(self, id, opts) startArgs = { id, opts } end
-MOCK.shift = true
+MOCK.alt = true
 for _, rb in ipairs(pageList.rows) do if rb.data == row then rb:Click("LeftButton") end end
-MOCK.shift = false
+MOCK.alt = false
 G.Buyer.Start = savedStart
-check("shift+click buys deals only", startArgs and startArgs[2].maxUnit == 71 and startArgs[2].qty == 15)
+check("alt+click buys deals only", startArgs and startArgs[2].maxUnit == 71 and startArgs[2].qty == 15)
 
 -- ---------------------------------------------------------------- 1.6: daily candles
 G.Prices:Observe(4306, 50, 60, 30, MOCK.now)
@@ -1267,11 +1267,11 @@ do
     local opts
     local savedS = B.Start
     B.Start = function(_, _, o) opts = o end
-    MOCK.shift = true
+    MOCK.alt = true
     for _, rb in ipairs(page.list.rows) do if rb.data and rb.data.key == wand then rb:Click("LeftButton") end end
-    MOCK.shift = false
+    MOCK.alt = false
     B.Start = savedS
-    check("Shift+click passes the deal on", opts and opts.deal and opts.deal.resale == 89999)
+    check("Alt+click passes the deal on", opts and opts.deal and opts.deal.resale == 89999)
   end
 
   -- price data: High needs several past days of this exact item that agree
@@ -1852,6 +1852,104 @@ do
   view:Click(); view:Click()
   check("ledger page fine in every view", view._text == "Transactions" and filter._text == "All sources" and not (page.errText and page.errText._shown), page.errText and page.errText:GetText())
   reset()
+end
+
+-- ---------------------------------------------------------------- Shift+click searches the AH
+do
+  local ah = MOCK.makeAH()
+  local BUY, ITEM, SELL = {}, {}, {}
+  AuctionHouseFrameDisplayMode = { Buy = BUY, ItemBuy = ITEM, ItemSell = SELL }
+  local box = CreateFrame("EditBox", nil, ah)
+  local focused, category
+  box.SetFocus = function() focused = true end
+  ah.SearchBar = { SearchBox = box }
+  -- like Blizzard's: refuses text unless the Buy tab is up
+  ah.SetSearchText = function(self, text)
+    if self.mode ~= BUY and self.mode ~= ITEM then return false end
+    box:SetText(text)
+    return true
+  end
+  ah.SetDisplayMode = function(self, m) self.mode = m end
+  ah.GetCategoriesList = function() return { SetSelectedCategory = function(_, c) category = c end } end
+  local savedOpen, savedStart = G.Scanner.ahOpen, G.Buyer.Start
+  local bought
+  G.Buyer.Start = function() bought = true end
+  local function reset(mode) ah.mode, focused, category, bought = mode, false, "Weapons", false; box:SetText("") end
+  local function lists(page)
+    local out = {}
+    for _, c in ipairs({ page:GetChildren() }) do if c.columns then out[#out + 1] = c end end
+    return out
+  end
+  local function shiftClick(list, row)
+    list:SetData({ row })
+    MOCK.shift = true; list.rows[1]:Click("LeftButton"); MOCK.shift = false
+  end
+
+  G.Scanner.ahOpen = true
+  -- one row per list, shaped the way each tab builds it; the page needn't have real data
+  local cases = {
+    { "flips", { 2589, 1, 5, 13, 8, "scan", 5 } }, { "ahflips", { 2589, 1, 5, 13, 8, "scan", 5, 9, "history", 12, 13 } },
+    { "shop", { itemID = 2589, need = 1, have = 0, unit = 5, total = 5, src = "ah" } },
+    { "sell", { itemID = 2589, count = 1 } }, { "bags", { itemID = 2589, count = 1, vendorTotal = 13 } },
+    { "search", { itemID = 2589, name = "Linen Cloth" } },
+    { "craft", { out = 2589, name = "Recipe name", reagents = {}, known = true, cost = 1, best = 1 } },
+  }
+  MOCK.items[2589] = MOCK.items[2589] or { name = "Linen Cloth", sell = 13 }
+  for _, c in ipairs(cases) do
+    local l = lists(G.UI.pages[c[1]])
+    check("search: " .. c[1] .. " has a list", #l > 0)
+    for _, list in ipairs(l) do
+      reset(BUY)
+      shiftClick(list, c[2])
+      check("search: Shift+click on " .. c[1], box:GetText() == "Linen Cloth" and focused and not bought, box:GetText())
+    end
+  end
+  check("search: category cleared", category == nil)
+
+  -- names: the full "of the ..." name, never just the ending
+  check("search: ledger keeps the full gear name", G.UI.RowName({ item = 2589, name = "Linen Cloth of the Owl" }) == "Linen Cloth of the Owl")
+  check("search: ledger entry with no item id", G.UI.RowName({ name = "Band of the Owl" }) == "Band of the Owl")
+  check("search: named gear row", G.UI.RowName({ key = 2589, name = "of the Owl" }) == "Linen Cloth")
+  check("search: no color codes", not G.UI.RowName({ itemID = 2589 }):find("|"))
+  check("search: name not loaded yet", G.UI.RowName({ key = 777123, name = "of the Owl" }) == nil)
+
+  -- from the auction house's Sell tab, it switches to Buy first
+  reset(SELL)
+  G.AHTab:Search("Linen Cloth")
+  check("search: switches to the Buy tab", ah.mode == BUY and box:GetText() == "Linen Cloth")
+  -- an open item page stays up until you search
+  reset(ITEM)
+  G.AHTab:Search("Linen Cloth")
+  check("search: item page left alone", ah.mode == ITEM and box:GetText() == "Linen Cloth")
+
+  -- the item page: its heading, and its listings (which must not buy)
+  reset(BUY)
+  G.ItemView:Open(2589, { noSearch = true })
+  G.ItemView.head:Click("LeftButton")
+  check("search: plain click on the heading does nothing", box:GetText() == "")
+  MOCK.shift = true; G.ItemView.head:Click("LeftButton"); MOCK.shift = false
+  check("search: item heading", box:GetText() == "Linen Cloth")
+  reset(BUY)
+  shiftClick(G.ItemView.list, { unit = 5, qty = 1, commodity = true })
+  check("search: a listing searches, never buys", box:GetText() == "Linen Cloth" and not bought)
+
+  -- docked over the auction house: Gilded steps beside it and stays open
+  G.AHTab.tab = nil
+  G.AHTab:Create()
+  G.AHTab:Dock()
+  reset(BUY)
+  G.AHTab:Search("Linen Cloth")
+  check("search: undocks and stays open", not G.AHTab.docked and G.UI.frame:IsShown() and box:GetText() == "Linen Cloth")
+
+  -- nothing breaks with the auction house closed or the name unknown
+  G.Scanner.ahOpen = false
+  reset(BUY)
+  G.AHTab:Search("Linen Cloth")
+  check("search: AH closed says so", box:GetText() == "" and MOCK.chat[#MOCK.chat]:find("open the auction house"))
+  G.Scanner.ahOpen = true
+  G.AHTab:Search(nil)
+  check("search: unknown name says so", box:GetText() == "" and MOCK.chat[#MOCK.chat]:find("still loading"))
+  G.Scanner.ahOpen, G.Buyer.Start = savedOpen, savedStart
 end
 
 print(("%d passed, %d failed"):format(passed, failed))

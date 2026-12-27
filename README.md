@@ -73,7 +73,7 @@ Named Gear     Random-name gear ("of the Bear", "of Healing") listed for less th
                cheapest other copy, bargains included. Sold/day needs scans covering
                2 hours or more; the filter hides gear that sells slower. Values are
                estimates from asking prices. Needs in-game scans: the live feed
-               doesn't include the names. Click for the chart, Shift+click to buy.
+               doesn't include the names. Click for the chart, Alt+click to buy.
                Before you buy, it looks at what's listed right now and warns you if
                a new cheaper copy means the resale no longer pays after the AH cut.
 
@@ -117,6 +117,10 @@ Bags           What your bags are worth on the AH, to a vendor, and selling each
 Tooltips       AH lowest and market price, stack value, the 30-day average,
                vendor price, a "flip!" hint when it's listed below vendor, and
                mat cost for things you can craft.
+
+Search         Shift+click any item in Gilded to put its name in the auction
+               house's search box, then press Enter. It opens the Buy tab and
+               clears the category picked on the left, so nothing is hidden.
 
 Scanning       When you open the AH, Gilded runs a full scan automatically.
                Blizzard allows one every 15 minutes. /gilded scan starts one by
