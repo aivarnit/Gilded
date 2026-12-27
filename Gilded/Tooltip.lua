@@ -47,7 +47,7 @@ function T:AddLines(tooltip, itemID)
   end
   local sales = G.Prices:Sales(itemID)
   if sales and (unit or sales.perDay > 0) then
-    tooltip:AddDoubleLine("Sold" .. (sales.src == "scan" and " (est.)" or ""), G.Prices.FmtCount(sales.perDay) .. " a day", 1, 1, 1, 1, 1, 1)
+    tooltip:AddDoubleLine("Sold" .. (sales.src ~= "feed" and " (est.)" or ""), G.Prices.FmtCount(sales.perDay) .. " a day", 1, 1, 1, 1, 1, 1)
     added = true
   end
   local craftCost = T:CraftCost(itemID)

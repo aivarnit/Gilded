@@ -11,6 +11,15 @@ S.lastCount = 0
 
 local THROTTLE = 15 * 60
 local CHUNK = 1500
+local REREADS = 15 -- extra passes over gear the client hadn't loaded yet, 2 seconds apart
+local instant = (C_Item and C_Item.GetItemInfoInstant) or GetItemInfoInstant
+
+-- Can this item come with a suffix ("of the Bear")? Weapons and armor only; known without loading it.
+local function isGear(itemID)
+  if not instant then return true end
+  local _, _, _, _, _, class = instant(itemID)
+  return class == nil or class == 2 or class == 4
+end
 
 function S:CanScan()
   return (time() - (G.db.lastScan or 0)) >= THROTTLE
@@ -74,11 +83,53 @@ function S:Process()
   self.processing = true
   local total = C_AuctionHouse.GetNumReplicateItems() or 0
   local byItem, names = {}, G.db.nameToID
-  local noLink = 0 -- not loaded by the client yet, so a name on it can't be read
+  -- gear not loaded by the client yet, so a suffix on it can't be read: { index, itemID, listing }
+  local unread = {}
   local scanTime = time()
   local i = 0
   self.status = ("Reading %d auctions..."):format(total)
   G:Fire("SCAN_STATUS")
+
+  local finish
+
+  -- Read the links that were missing. A listing whose suffix turns up moves from the plain piece
+  -- to that suffix. Stops when all are read, nothing more loads, or the auction house closes.
+  local passes, idle = 0, 0
+  local function reread()
+    if #unread == 0 or passes >= REREADS or idle >= 3 or not S.ahOpen then return finish() end
+    passes = passes + 1
+    self.status = ("Reading %d pieces of gear that were still loading..."):format(#unread)
+    G:Fire("SCAN_STATUS")
+    local left, moved, at = {}, {}, 1
+    local function part()
+      local stop = math.min(at + CHUNK, #unread + 1)
+      while at < stop do
+        local u = unread[at]
+        local ok, link = pcall(C_AuctionHouse.GetReplicateItemLink, u[1])
+        local key = ok and link and G.KeyFromLink(link)
+        if not key then left[#left + 1] = u
+        elseif G.BaseID(key) == u[2] and key ~= u[2] then
+          G.Names.Learn(key, link)
+          moved[u[2]] = moved[u[2]] or {}
+          moved[u[2]][u[3]] = true
+          local list = byItem[key]
+          if not list then list = {}; byItem[key] = list end
+          list[#list + 1] = u[3]
+        end
+        at = at + 1
+      end
+      if at <= #unread then C_Timer.After(0, part) return end
+      for base, gone in pairs(moved) do
+        local keep = {}
+        for _, l in ipairs(byItem[base]) do if not gone[l] then keep[#keep + 1] = l end end
+        byItem[base] = #keep > 0 and keep or nil
+      end
+      idle = #left == #unread and idle + 1 or 0
+      unread = left
+      if #unread == 0 then finish() else C_Timer.After(2, reread) end
+    end
+    part()
+  end
 
   local function step()
     local stop = math.min(i + CHUNK, total)
@@ -89,11 +140,12 @@ function S:Process()
       local link = C_AuctionHouse.GetReplicateItemLink and C_AuctionHouse.GetReplicateItemLink(i)
       local key = link and G.KeyFromLink(link)
       if key and (not itemID or G.BaseID(key) == itemID) then itemID = key end
-      if not link then noLink = noLink + 1 elseif key and G.Suffix(key) ~= 0 then G.Names.Learn(key, link) end
+      if key and G.Suffix(key) ~= 0 then G.Names.Learn(key, link) end
       if itemID and buyout and buyout > 0 and count and count > 0 then
         local list = byItem[itemID]
         if not list then list = {}; byItem[itemID] = list end
         list[#list + 1] = { buyout / count, count }
+        if not link and isGear(itemID) then unread[#unread + 1] = { i, itemID, list[#list] } end
         if name and name ~= "" and itemID == G.BaseID(itemID) then names[name:lower()] = itemID end
       end
       i = i + 1
@@ -102,47 +154,56 @@ function S:Process()
       self.status = ("Reading auctions %d / %d"):format(i, total)
       G:Fire("SCAN_STATUS")
       C_Timer.After(0, step)
+    elseif #unread > 0 and C_AuctionHouse.GetReplicateItemLink then
+      local ids, had = {}, {}
+      for _, u in ipairs(unread) do if not had[u[2]] then had[u[2]] = true; ids[#ids + 1] = u[2] end end
+      G.QueueItemLoads(ids, true)
+      C_Timer.After(1, reread)
     else
-      -- which auction house was this? First, so the scan is stored with that house's prices
-      local seen = {}
-      for itemID, listings in pairs(byItem) do
-        local low = listings[1][1]
-        for j = 2, #listings do low = math.min(low, listings[j][1]) end
-        seen[itemID] = low
-      end
-      G.Prices:AutoMatch(seen)
-      -- sales estimate: compare with the previous scan this session
-      if next(self.listings) and self.listingsTime then
-        S.EstimateSales(self.listings, byItem, scanTime - self.listingsTime, scanTime, self.bought)
-      end
-      self.bought = {}
-      -- keep a copy of every listing for the flip finder (Stats sorts in place, which is fine)
-      self.listings = byItem
-      self.listingsTime = scanTime
-      local n = G.Prices:StoreScan(byItem, scanTime) -- also sorts each item's listings, cheapest first
-      -- keep the cheapest listings per item so flips survive /reload and logout
-      local cheap = {}
-      for itemID, listings in pairs(byItem) do
-        local row = {}
-        for j = 1, math.min(#listings, 8) do
-          row[#row + 1] = math.floor(listings[j][1] * 100 + 0.5) / 100
-          row[#row + 1] = listings[j][2]
-        end
-        cheap[itemID] = row
-      end
-      G.db.cheap = cheap
-      G.db.cheapTime = scanTime
-      self.lastCount = total
-      self.scanning, self.processing = false, false
-      self.status = ("Scanned %d auctions, %d items."):format(total, n)
-      G.db.lastScanResult = { t = scanTime, auctions = total, items = n, noLink = noLink }
-      G:Print(self.status)
-      local missing = {}
-      for itemID in pairs(byItem) do if not G.db.vendorSell[itemID] then missing[#missing + 1] = itemID end end
-      G.QueueItemLoads(missing)
-      G:Fire("SCAN_STATUS")
-      G:Fire("PRICES_UPDATED")
+      finish()
     end
+  end
+
+  finish = function()
+    -- which auction house was this? First, so the scan is stored with that house's prices
+    local seen = {}
+    for itemID, listings in pairs(byItem) do
+      local low = listings[1][1]
+      for j = 2, #listings do low = math.min(low, listings[j][1]) end
+      seen[itemID] = low
+    end
+    G.Prices:AutoMatch(seen)
+    -- sales estimate: compare with the previous scan this session
+    if next(self.listings) and self.listingsTime then
+      S.EstimateSales(self.listings, byItem, scanTime - self.listingsTime, scanTime, self.bought)
+    end
+    self.bought = {}
+    -- keep a copy of every listing for the flip finder (Stats sorts in place, which is fine)
+    self.listings = byItem
+    self.listingsTime = scanTime
+    local n = G.Prices:StoreScan(byItem, scanTime) -- also sorts each item's listings, cheapest first
+    -- keep the cheapest listings per item so flips survive /reload and logout
+    local cheap = {}
+    for itemID, listings in pairs(byItem) do
+      local row = {}
+      for j = 1, math.min(#listings, 8) do
+        row[#row + 1] = math.floor(listings[j][1] * 100 + 0.5) / 100
+        row[#row + 1] = listings[j][2]
+      end
+      cheap[itemID] = row
+    end
+    G.db.cheap = cheap
+    G.db.cheapTime = scanTime
+    self.lastCount = total
+    self.scanning, self.processing = false, false
+    self.status = ("Scanned %d auctions, %d items."):format(total, n)
+    G.db.lastScanResult = { t = scanTime, auctions = total, items = n, noLink = #unread }
+    G:Print(self.status)
+    local missing = {}
+    for itemID in pairs(byItem) do if not G.db.vendorSell[itemID] then missing[#missing + 1] = itemID end end
+    G.QueueItemLoads(missing)
+    G:Fire("SCAN_STATUS")
+    G:Fire("PRICES_UPDATED")
   end
   step()
 end
