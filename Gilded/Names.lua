@@ -132,9 +132,11 @@ local function push(t, k, v)
   l[#l + 1] = v
 end
 
-local model
-function N:Build()
-  if model then return model end
+-- Learning from the 20,000+ pieces in the download takes up to a second or so. N:Prepare does it a
+-- slice per frame so the game doesn't freeze; N:Build finishes it on the spot when it's needed now.
+local model, stale, building
+
+local function build()
   local M = { obs = {}, byBase = {}, byName = {}, pooled = {}, mult = {}, pieces = 0, names = 0 }
   local cutoff, today = time() - MAX_AGE, G.Day()
   local keys = {}
@@ -143,6 +145,7 @@ function N:Build()
   end
   for key in pairs(downloaded() or {}) do keys[key] = true end
   for key in pairs(keys) do
+    G.Breathe()
     local name = N.NameOf(key)
     local price, src, days
     if name then price, src, days = G.Prices:Reference(key) end
@@ -159,6 +162,7 @@ function N:Build()
   local informative, kinds = {}, {}
   for _, list in pairs(M.byBase) do
     M.pieces = M.pieces + 1
+    G.Breathe(#list / 8)
     if #list >= 2 then
       for _, o in ipairs(list) do
         informative[#informative + 1] = o
@@ -174,17 +178,20 @@ function N:Build()
   local mult, worth = M.mult, {}
   for _ = 1, 8 do
     for base, list in pairs(M.byBase) do
+      G.Breathe(#list / 8)
       local t = {}
       for i, o in ipairs(list) do t[i] = o.log - (mult[o.group] or 0) end
       worth[base] = median(t)
     end
     for group, list in pairs(M.byName) do
+      G.Breathe(#list / 8)
       local t = {}
       for i, o in ipairs(list) do t[i] = o.log - worth[o.base] end
       mult[group] = median(t)
     end
     -- "x1" means a typical name for that kind of gear
     for _, list in pairs(kinds) do
+      G.Breathe(#list / 4)
       local t = {}
       for i, o in ipairs(list) do t[i] = mult[o.group] end
       local mid = median(t)
@@ -195,6 +202,7 @@ function N:Build()
     end
   end
   for base, list in pairs(M.byBase) do
+    G.Breathe(#list / 8)
     local t = {}
     for i, o in ipairs(list) do t[i] = o.log - (mult[o.group] or 0) end
     worth[base] = median(t)
@@ -203,6 +211,7 @@ function N:Build()
   -- sorted once here, so valuing each item is a short walk instead of a sort
   for _, lists in ipairs({ M.byName, M.pooled }) do
     for _, list in pairs(lists) do
+      G.Breathe(#list / 4)
       table.sort(list, function(a, b) return a.resid < b.resid end)
       local seen, n = {}, 0
       for i, o in ipairs(list) do
@@ -213,10 +222,45 @@ function N:Build()
     end
   end
   M.est, M.why = {}, {} -- Estimate results, until prices change
-  model = M
+  M.house = G.Prices:ActiveHouse()
   return M
 end
-G:Listen("PRICES_UPDATED", function() model = nil end)
+
+-- One slice of the build in progress; true once the model is ready.
+local function advance()
+  building = building or coroutine.create(build)
+  local ok, done, M = pcall(G.Step, building)
+  if not ok then building = nil; error(done, 0) end
+  if done then model, stale, building = M, nil, nil end
+  return done
+end
+function N:Build()
+  while not model do if not advance() then G.Breathe(1e6) end end -- inside a job: pause as well
+  return model
+end
+
+local waiting
+-- Get the model ready without a freeze, then call done().
+function N:Prepare(done)
+  if model then if done then done() end return end
+  if waiting then waiting[#waiting + 1] = done or function() end return end
+  waiting = { done }
+  local function slice()
+    local ok, ready = pcall(function() return model ~= nil or advance() end)
+    if ok and not ready then C_Timer.After(0, slice) return end
+    local call = waiting
+    waiting = nil
+    if not ok then G:Error("gear values", ready) end
+    for _, f in pairs(call) do f() end
+  end
+  C_Timer.After(0, slice)
+end
+
+G:Listen("PRICES_UPDATED", function()
+  stale, model, building = model or stale, nil, nil
+  if G.Scanner.ahOpen then N:Prepare() end
+end)
+G:Listen("AH", function(open) if open then N:Prepare() end end)
 
 -- How much a name multiplies the price, learned from other pieces only. Needs enough of
 -- them; a premium based on few pieces is shrunk toward x1.
@@ -239,8 +283,10 @@ end
 -- or nil plus "name" / "piece" when there isn't enough to go on.
 -- conf 3 needs all of: plenty of other gear to learn from, several past days of this exact item
 -- that agree with each other, and an estimate from its name that agrees with them.
-function N:Estimate(key)
-  local M = self:Build()
+-- soon = the values from just before the last price update will do while new ones are being learned
+function N:Estimate(key, soon)
+  local M = soon and not model and stale and stale.house == G.Prices:ActiveHouse() and stale or nil
+  if M then self:Prepare() else M = self:Build() end
   if M.est[key] ~= nil then return M.est[key] or nil, M.why[key] end
   local est, why = self:Compute(M, key)
   M.est[key], M.why[key] = est or false, why
@@ -368,6 +414,7 @@ function N:Deals()
   -- the same name on the same piece competes, even when the client uses two ids for it
   local rivals = {}
   for key, listings in pairs(current) do
+    G.Breathe(0.2)
     if G.Suffix(key) ~= 0 then
       local name = N.NameOf(key)
       if name then
@@ -379,6 +426,7 @@ function N:Deals()
 
   local all = next(F.suffixes) == nil
   for key, listings in pairs(current) do
+    G.Breathe()
     if G.Suffix(key) ~= 0 and #listings > 0 and (all or F.suffixes[N.NameOf(key) or ""]) then
       local est = self:Estimate(key)
       if not est then hidden.unknown = hidden.unknown + 1

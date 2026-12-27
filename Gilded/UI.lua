@@ -837,14 +837,46 @@ function UI:Refresh()
   self:RefreshBuyBar()
 end
 
+-- For pages that go through everything listed: work() runs as a job so the game doesn't freeze, then
+-- show(...) gets its results. Asked again meanwhile, it starts over once it's done.
+local function Worker(page, name, work, show)
+  local busy, again
+  local function start()
+    if busy then again = true return end
+    busy = true
+    G.Spread("page " .. name, function() return { work() } end, function(ok, r)
+      busy = false
+      if ok and page:IsShown() then
+        local fine, err = pcall(show, unpack(r, 1, 4))
+        if not fine then UI:PageError(page, name, err) end
+      end
+      if again then again = nil; if page:IsShown() then start() end end
+    end)
+  end
+  page.slow = true -- not redone for messages that can't change it
+  return start
+end
+
 local refreshQueued
 local function queueRefresh()
   if refreshQueued then return end
   refreshQueued = true
   C_Timer.After(0.3, function() refreshQueued = nil; UI:Refresh() end)
 end
-for _, m in ipairs({ "PRICES_UPDATED", "SCAN_STATUS", "ITEMS_LOADED", "RECIPES_UPDATED", "SHOPPING_UPDATED",
-                     "LEDGER_UPDATED", "AH", "MERCHANT" }) do G:Listen(m, queueRefresh) end
+-- While a scan runs only the status line changes; the lists follow when it's done.
+G:Listen("SCAN_STATUS", function()
+  local p = UI.pages[UI.current]
+  if G.Scanner.scanning and p then
+    if p.Status and UI.frame and UI.frame:IsShown() then p:Status() end
+  else queueRefresh() end
+end)
+for _, m in ipairs({ "PRICES_UPDATED", "ITEMS_LOADED", "RECIPES_UPDATED" }) do G:Listen(m, queueRefresh) end
+for _, m in ipairs({ "SHOPPING_UPDATED", "LEDGER_UPDATED", "AH", "MERCHANT" }) do
+  G:Listen(m, function()
+    local p = UI.pages[UI.current]
+    if p and p.slow then UI:RefreshBuyBar() else queueRefresh() end
+  end)
+end
 G:Listen("BUYER", function() UI:RefreshBuyBar() end)
 G:Listen("SELLER", function() if UI.current == "sell" then UI:Refresh() end end)
 
@@ -901,7 +933,7 @@ UI.builders.flips = function(page)
   list:SetPoint("BOTTOMRIGHT", 0, 0)
   list.sortCol, list.sortDesc = 5, true
 
-  function page:Refresh()
+  function page:Status()
     local S = G.Scanner
     local parts = {}
     if S.scanning then parts[#parts + 1] = S.status or "Scanning..."
@@ -922,7 +954,9 @@ UI.builders.flips = function(page)
       parts[#parts + 1] = "Sync: " .. G.Ago(s.time) .. (h and (", " .. G.Prices:HouseName(h)) or (RED .. " (" .. (G.Prices:HouseProblem() or "?") .. ")|r" .. GRAY))
     end
     status:SetText(GRAY .. table.concat(parts, "   ") .. "|r")
-    local flips = S:Flips()
+  end
+  local work = Worker(page, "flips", function() return G.Scanner:Flips() end, function(flips)
+    local S = G.Scanner
     local total, need = 0, 0
     for _, r in ipairs(flips) do total = total + r[5]; need = need + (r[7] or 0) end
     local note = ""
@@ -934,6 +968,10 @@ UI.builders.flips = function(page)
     summary:SetText(("%d items below vendor price: spend %s, vendor them for %s profit.%s")
       :format(#flips, G.Money(need, true), GREEN .. G.Money(total, true) .. "|r", note))
     list:SetData(flips)
+  end)
+  function page:Refresh()
+    self:Status()
+    work()
   end
 end
 
@@ -1021,12 +1059,14 @@ UI.builders.ahflips = function(page)
   list:SetPoint("BOTTOMRIGHT", 0, 0)
   list.sortCol, list.sortDesc = 7, true
 
-  function page:Refresh()
+  function page:Status()
     local S = G.Scanner
     local r0 = G.db.lastScanResult
     status:SetText(GRAY .. (S.scanning and (S.status or "Scanning...") or ("Last scan: " .. (r0 and G.Ago(r0.t) or "none")))
       .. "   ^ = capped just under today's next listing|r")
-    local flips, hidden = S:AHFlips()
+  end
+  local work = Worker(page, "ahflips", function() return G.Scanner:AHFlips() end, function(flips, hidden)
+    local S = G.Scanner
     local total, need = 0, 0
     for _, r in ipairs(flips) do total = total + r[5]; need = need + (r[7] or 0) end
     local text = ("%d deals: spend %s, relist for about %s profit after the AH cut.")
@@ -1072,6 +1112,10 @@ UI.builders.ahflips = function(page)
     elseif page.emptyTip then
       page.emptyTip:Hide()
     end
+  end)
+  function page:Refresh()
+    self:Status()
+    work()
   end
 end
 
@@ -1256,16 +1300,24 @@ UI.builders.names = function(page)
   tip:SetWidth(520)
   page.list, page.tip = list, tip
 
-  function page:Refresh()
+  local M
+  function page:Status()
     local S, last = G.Scanner, G.db.lastScanResult
-    local M = G.Names:Build()
+    if not M then return end
     local _, from, when = G.Names.Listings()
     status:SetText(GRAY .. (S.scanning and (S.status or "Scanning...") or from == "sync" and ("Listings downloaded " .. G.Ago(when) .. "; scan for the latest")
       or ("Last scan: " .. (last and G.Ago(last.t) or "none")))
       .. ("   Learned %d names from %d pieces of gear"):format(M.names, M.pieces)
       .. ((from == "scan" and last and (last.noLink or 0) > 0) and (". %d pieces of gear couldn't be read; the next scan reads more"):format(last.noLink) or "") .. "|r")
-    page.suffix:Refresh()
+  end
+  local work = Worker(page, "names", function()
+    local model = G.Names:Build()
     local rows, hidden = G.Names:Deals()
+    return rows, hidden, model
+  end, function(rows, hidden, model)
+    M = model
+    page:Status()
+    page.suffix:Refresh()
     local shown = 0
     for _, r in ipairs(rows) do if not r.near then shown = shown + 1 end end
     local parts = {}
@@ -1286,6 +1338,11 @@ UI.builders.names = function(page)
     else text = "No gear with a suffix is listed far enough under its value right now. Tick \"Near misses\", or set Price data to \"any\" (riskier)." end
     tip:SetText(GRAY .. text .. "|r")
     tip:Show()
+  end)
+  function page:Refresh()
+    self:Status()
+    if not M then status:SetText(GRAY .. "Working out what each suffix is worth...|r") end
+    work()
   end
 end
 

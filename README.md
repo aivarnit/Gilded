@@ -144,6 +144,8 @@ Search         Shift+click any item in Gilded to put its name in the auction
                clears the category picked on the left, so nothing is hidden.
 
 Scanning       When you open the AH, Gilded runs a full scan automatically.
+               It waits until you're done listing, and reads a bit per frame so
+               the game keeps running; a big auction house takes a minute or so.
                Blizzard allows one every 15 minutes. /gilded scan starts one by
                hand.
 
