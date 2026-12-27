@@ -35,6 +35,12 @@ local function ledgerCell(itemID, name)
   return cell
 end
 
+-- Short form of a price to sell at, rounded up: rounding down would mean a loss.
+local function atLeast(copper)
+  local step = copper >= 1000000 and 10000 or copper >= 10000 and 100 or 1
+  return G.MoneyShort(math.ceil(copper / step) * step)
+end
+
 -- ---------------------------------------------------------------- Blizzard look
 -- Forever runs the modern client, so use the same templates and art as the auction house.
 -- Every one is checked first; anything missing falls back to a plain version.
@@ -1302,7 +1308,9 @@ UI.builders.sell = function(page)
     if r.sug then tt:AddDoubleLine("Sell at " .. G.Money(r.price), r.sug.why, 1, 1, 1, 1, 1, 1) end
     if r.value then tt:AddDoubleLine("Usually worth", G.Money(r.value), 1, 1, 1, 1, 1, 1) end
     if r.vendorBetter then tt:AddDoubleLine("A vendor pays", G.Money(r.vendor), 1, 1, 1, 1, 1, 1) end
-    if r.paid then tt:AddDoubleLine("You last paid", G.Money(r.paid) .. " each", 1, 1, 1, 1, 1, 1) end
+    if r.paid then tt:AddDoubleLine("You paid", G.Money(r.paid) .. " each", 1, 1, 1, 1, 1, 1) end
+    if r.lost >= 0.5 then tt:AddDoubleLine("Deposits lost on it", G.Money(r.lost) .. " each", 1, 1, 1, 1, 1, 1) end
+    if r.breakEven then tt:AddDoubleLine("Breaks even at", G.Money(r.breakEven) .. " each", 1, 1, 1, 1, 1, 1) end
   end)
   list:SetPoint("TOPLEFT", 0, -20)
   list:SetPoint("BOTTOMRIGHT", 0, 96)
@@ -1412,9 +1420,17 @@ UI.builders.sell = function(page)
     end
     details:SetText(table.concat(parts, "    "))
     local text = i.problem or S.message
-    if not i.problem and S.armed then text = RED .. "That's less than " .. ((i.profit and i.profit < 0) and "you paid" or "a vendor pays") .. ". Click again to post anyway.|r"
-    elseif not i.problem and not text and i.loss then text = RED .. ((i.profit and i.profit < 0) and "Below what you paid." or "A vendor pays more than this.") .. "|r" end
-    note:SetText(text or (GRAY .. "The deposit comes back if it sells.|r"))
+    if not i.problem and S.armed then text = RED .. "That's less than " .. ((i.profit and i.profit < 0) and "your break-even price" or "a vendor pays") .. ". Click again to post anyway.|r"
+    elseif not i.problem and not text and i.loss then text = RED .. ((i.profit and i.profit < 0) and ("Below your break-even price of " .. G.Money(i.row.breakEven) .. ".") or "A vendor pays more than this.") .. "|r" end
+    if not text then
+      local r = i.row
+      text = GRAY .. "The deposit comes back if it sells.|r"
+      if r.breakEven then
+        text = "Breaks even at " .. G.Money(r.breakEven) .. " each" .. GRAY .. (r.lost >= 0.5 and (", including " .. G.MoneyShort(r.lost) .. " in lost deposits") or "")
+          .. (r.unknown and ", plus some deposits Gilded doesn't know" or "") .. ".|r  " .. text
+      end
+    end
+    note:SetText(text)
     post:SetText(S:ButtonText())
     post:SetEnabled(i.problem == nil and S.state ~= "posted")
   end
@@ -1482,11 +1498,16 @@ UI.builders.ledger = function(page)
   local function touched(r) return r.left < r.qty or r.lost > 0 end
   local flipList = List(page, {
     { title = "Bought", width = 46, text = function(r) return date("%b %d", r.t) end, sort = function(r) return r.t end },
-    { title = "Item", width = 186, text = function(r) return ledgerCell(r.item, r.name) end, sort = function(r) return r.name or "" end },
+    { title = "Item", width = 168, text = function(r) return ledgerCell(r.item, r.name) end, sort = function(r) return r.name or "" end },
     { title = "Qty", width = 30, align = "RIGHT", text = function(r) return r.qty end, sort = function(r) return r.qty end },
     { title = "Paid", width = 74, align = "RIGHT", text = function(r) return G.MoneyShort(r.paid) end, sort = function(r) return r.paid end },
     { title = "Lost deposits", width = 80, align = "RIGHT", text = lostCell, sort = function(r) return r.lost end },
-    { title = "AH cut", width = 56, align = "RIGHT", text = function(r) return r.cut > 0 and G.MoneyShort(r.cut) or dash end, sort = function(r) return r.cut end },
+    { title = "Break even", width = 74, align = "RIGHT", text = function(r)
+        if r.kept or r.left == 0 then return dash end
+        local each = G.Ledger.BreakEven(r)
+        if each == 0 then return GREEN .. "covered|r" end -- what already sold paid for the rest
+        return GOLD .. atLeast(each) .. "|r" .. (r.unknown and GRAY .. " +?|r" or "") end,
+      sort = function(r) return not r.kept and G.Ledger.BreakEven(r) or nil end },
     { title = "Received", width = 74, align = "RIGHT", text = function(r) return r.got > 0 and G.MoneyShort(r.got) or dash end, sort = function(r) return r.got end },
     { title = "Profit", width = 74, align = "RIGHT", text = function(r) return touched(r) and not r.kept and colorMoneyShort(r.profit) or dash end,
       sort = function(r) return touched(r) and not r.kept and r.profit or nil end },
@@ -1497,6 +1518,7 @@ UI.builders.ledger = function(page)
   }, function(r, mouse)
     if mouse == "RightButton" and (r.left > 0 or r.kept) then
       r.buy.kept = not r.buy.kept or nil
+      G:Fire("LEDGER_UPDATED")
       page:Refresh()
     end
   end, function(r, tt)
@@ -1508,11 +1530,13 @@ UI.builders.ledger = function(page)
     if r.unknown then tt:AddLine(GRAY .. "Some deposits are unknown: those listings were made before Gilded kept track, or without it.|r", 1, 1, 1, true) end
     if r.left < r.qty then
       line(("Received for %d of %d, after the AH cut"):format(r.qty - r.left, r.qty), G.Money(r.got))
+      if r.cut > 0 then line("The AH's cut", G.Money(r.cut)) end
       line("Profit", colorMoney(r.profit))
     end
     if r.left > 0 then
       if r.listed > 0 then line(("Listed now: %d, deposit"):format(r.listed), G.Money(r.risk)) end
       line("Breaks even at, each", G.Money(G.Ledger.BreakEven(r)))
+      tt:AddLine(GRAY .. "That covers what you paid, lost deposits and the AH cut.|r", 1, 1, 1, true)
       tt:AddLine(GRAY .. "Kept or used it? Right-click to take it off your flips.|r", 1, 1, 1, true)
     end
   end)
@@ -1550,7 +1574,7 @@ UI.builders.ledger = function(page)
     if state.view == "flips" then return showFlips() end
     for i, p in ipairs(periods) do
       local inc, spent, net = G.Ledger:Totals(p[2](), state.filter, state.mine)
-      sums[i]:SetText(GOLD .. p[1] .. "|r\n" .. GREEN .. "+" .. G.Money(inc, true) .. "|r  " .. RED .. "-" .. G.Money(spent, true) .. "|r\n= " .. colorMoney(net))
+      sums[i]:SetText(GOLD .. p[1] .. "|r\n" .. GREEN .. "+" .. G.MoneyShort(inc) .. "|r  " .. RED .. "-" .. G.MoneyShort(spent) .. "|r\n= " .. (net < 0 and RED .. "-|r" or "") .. colorMoneyShort(net))
     end
     if state.view == "tx" then
       txList:SetData(G.Ledger:Entries(state.filter, nil, state.mine))
