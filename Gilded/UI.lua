@@ -133,6 +133,8 @@ local function Cycle(parent, width, opts, get, set)
   return b
 end
 
+UI.Cycle = Cycle
+
 local function Check(parent, text, get, set)
   local c = CreateFrame("CheckButton", nil, parent, "UICheckButtonTemplate")
   c:SetSize(24, 24)
@@ -1406,9 +1408,11 @@ end
 UI.builders.sell = function(page)
   local S = G.Seller
   local summary = Label(page, "")
-  summary:SetPoint("TOPLEFT", 0, 0)
-  summary:SetPoint("RIGHT", page, "RIGHT", 0, 0)
+  summary:SetPoint("TOPLEFT", 0, -4)
+  summary:SetPoint("RIGHT", page, "RIGHT", -160, 0)
   summary:SetWordWrap(false)
+  local queue = Button(page, "List my flips", 150, function() G.Lister:Start(true) end)
+  queue:SetPoint("TOPRIGHT", 0, 0)
 
   local DASH = GRAY .. "-|r"
   local list = List(page, {
@@ -1421,7 +1425,10 @@ UI.builders.sell = function(page)
         return r.price and G.MoneyShort(r.price) or GRAY .. "?|r" end, sort = function(r) return r.price end },
     { title = "Profit each", width = 84, align = "RIGHT", text = function(r) return r.profit and colorMoneyShort(r.profit) or DASH end, sort = function(r) return r.profit end },
     { title = "Sold/day", width = 56, align = "RIGHT", text = function(r) return (G.Prices:SalesCell(r.itemID, r.count)) end, sort = function(r) return select(2, G.Prices:SalesCell(r.itemID, 0)) end },
-  }, function(r) S:Select(r.itemID) end, function(r, tt)
+  }, function(r, mouse)
+    if mouse == "RightButton" then G.Lister:Never(r.itemID, not G.db.neverList[r.itemID]) return end
+    S:Select(r.itemID)
+  end, function(r, tt)
     G.SetTooltipItem(tt, r.itemID)
     tt:AddLine(" ")
     if r.sug then tt:AddDoubleLine("Sell at " .. G.Money(r.price), r.sug.why, 1, 1, 1, 1, 1, 1) end
@@ -1430,8 +1437,9 @@ UI.builders.sell = function(page)
     if r.paid then tt:AddDoubleLine("You paid", G.Money(r.paid) .. " each", 1, 1, 1, 1, 1, 1) end
     if r.lost >= 0.5 then tt:AddDoubleLine("Deposits lost on it", G.Money(r.lost) .. " each", 1, 1, 1, 1, 1, 1) end
     if r.breakEven then tt:AddDoubleLine("Breaks even at", G.Money(r.breakEven) .. " each", 1, 1, 1, 1, 1, 1) end
+    tt:AddLine(GRAY .. (G.db.neverList[r.itemID] and "Never lined up for listing. Right-click to allow it." or "Right-click: never line this up for listing.") .. "|r")
   end)
-  list:SetPoint("TOPLEFT", 0, -20)
+  list:SetPoint("TOPLEFT", 0, -26)
   list:SetPoint("BOTTOMRIGHT", 0, 96)
   list.sortCol, list.sortDesc = 5, true
   page.list = list
@@ -1794,6 +1802,8 @@ UI.builders.settings = function(page)
   iv:SetPoint("TOPLEFT", 0, y); y = y - 28
   local auto = Check(page, "Full scan automatically when I open the auction house (max once per 15 min)", function() return S.autoScan end, function(v) S.autoScan = v end)
   auto:SetPoint("TOPLEFT", 0, y); y = y - 28
+  local lister = Check(page, "Line up what I bought to resell, and what didn't sell, when I open the auction house", function() return S.autoList end, function(v) S.autoList = v end)
+  lister:SetPoint("TOPLEFT", 0, y); y = y - 28
   local tips = Check(page, "Show prices on item tooltips and bag value on the backpack", function() return S.tooltip end, function(v) S.tooltip = v end)
   tips:SetPoint("TOPLEFT", 0, y); y = y - 28
   if G.Tooltip.canHideSellPrice then

@@ -9,6 +9,7 @@ G.Seller = S
 
 S.DURATIONS = { "2h", "8h", "24h" }
 local PAID_DAYS = 14   -- what you paid longer ago than this no longer sets a minimum
+S.PAID_DAYS = PAID_DAYS
 local BARGAIN = 0.6    -- listings under this share of the usual price are bargains, not the market
 local TROLL = 1.5      -- don't chase a cheapest listing this far above the usual price
 
@@ -18,10 +19,11 @@ S.state = "idle"
 local function changed() G:Fire("SELLER") end
 
 -- ---------------------------------------------------------------- what you paid
-function S:NotePaid(key, unit)
+-- shop = bought from the shopping list, to craft with
+function S:NotePaid(key, unit, shop)
   G.db.paid = G.db.paid or {}
   self.lastPaid = { key, G.db.paid[key] }
-  G.db.paid[key] = { unit = unit, t = time() }
+  G.db.paid[key] = { unit = unit, t = time(), shop = shop or nil }
 end
 function S:UndoPaid() -- the purchase fell through
   if self.lastPaid then G.db.paid[self.lastPaid[1]] = self.lastPaid[2]; self.lastPaid = nil end
@@ -234,7 +236,7 @@ function S:DropConfirm() if self.state == "confirm" then self.state, self.pendin
 
 -- live listings for the picked item
 function S:SetLive(rows)
-  self.live = rows
+  self.live, self.liveAt = rows, time()
   self.state = "ready"
   self.message = nil
   self:Reprice()
@@ -295,7 +297,7 @@ end
 
 function S:Fail(text) self.state, self.pending, self.armed, self.message = "ready", nil, nil, text; changed() end
 
--- Called from the Post button only (Blizzard requires a real click).
+-- Called from the Post button and the listing queue's button only (Blizzard requires a real click).
 function S:Post()
   local i = self:Info()
   if not i or i.problem then return end
@@ -348,6 +350,7 @@ G:On("AUCTION_HOUSE_AUCTION_CREATED", function()
   local ticket, message = S.ticket, S.message
   C_Timer.After(1, function()
     if S.ticket ~= ticket then return end
+    if G.Lister:Posted(p) then return end
     if S:Find(p.key) then S:Select(p.key) else S:Clear() end
     S.message = message
     changed()

@@ -104,6 +104,14 @@ Sell           What you can auction from your bags, with a suggested price and t
                of you, then click Post. One click posts one listing; posting at a
                loss takes a second click.
 
+               When you open the auction house with things you bought to resell,
+               or that came back unsold, a small window lines them up: it checks
+               what's listed, sets the price and waits. Keep clicking List, once
+               per listing. Listings run 8 hours unless you change it. It leaves
+               out mats from your shopping list, and items a vendor pays more for.
+               Skip leaves one for later; right-click Skip to never list it.
+               "List my flips" opens the window again; Settings turns it off.
+
 Ledger         Everything you bought and sold: AH sales (after the cut), AH
                purchases, vendor sales and vendor purchases. It shows totals for
                today, 7 days, 30 days and all time, plus profit by item. It has a
@@ -149,7 +157,7 @@ and any errors. Paste that when reporting a problem.
 
 4. GOOD TO KNOW
 ---------------
-- Every purchase needs your click. That's a Blizzard rule, and it's safer.
+- Every purchase and every listing needs your click. That's a Blizzard rule, and it's safer.
 - Random-enchant gear ("of the Bear") is priced per name from your own scans.
   The live feed lumps all names of an item together. Gear from scans
   made by older versions was saved without its name: scan again to fill the BoE tab.
