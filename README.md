@@ -64,7 +64,7 @@ Vendor Flips   Every auction priced BELOW what a vendor pays for it, sorted by
                buys only the units under vendor price, never your own listings,
                and cancels if the price changes before you confirm.
 
-Named Gear     Random-name gear ("of the Bear", "of Healing") listed for less than its
+BoE            Random-name gear ("of the Bear", "of Healing") listed for less than its
                name is worth. Gilded learns what each name adds from all the gear
                you scan, so it can value a combination that's rarely listed. Shows
                the profit after the AH cut, the 24h deposit (red if you couldn't
@@ -73,7 +73,8 @@ Named Gear     Random-name gear ("of the Bear", "of Healing") listed for less th
                item at about the same price. The resell price is just under the
                cheapest other copy, bargains included. Sold/day needs scans covering
                2 hours or more; the filter hides gear that sells slower. Values are
-               estimates from asking prices. Needs in-game scans: the live feed
+               estimates from asking prices. The Suffix button shows only the
+               names you tick, such as "of the Tiger". Needs in-game scans: the live feed
                doesn't include the names. Click for the chart, Alt+click to buy.
                Before you buy, it looks at what's listed right now and warns you if
                a new cheaper copy means the resale no longer pays after the AH cut.
@@ -151,7 +152,7 @@ and any errors. Paste that when reporting a problem.
 - Every purchase needs your click. That's a Blizzard rule, and it's safer.
 - Random-enchant gear ("of the Bear") is priced per name from your own scans.
   The live feed lumps all names of an item together. Gear from scans
-  made by older versions was saved without its name: scan again to fill Named Gear.
+  made by older versions was saved without its name: scan again to fill the BoE tab.
 - Vendor prices for mats sold by NPCs (thread, vials, flux, dyes) are learned
   the first time you open a merchant that sells them. Until then those mats are
   priced from the AH.

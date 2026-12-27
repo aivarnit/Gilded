@@ -26,7 +26,7 @@ local function setStatus(text, actionLabel)
 end
 
 -- opts = { maxUnit = copper (buy only strictly below this), qty = max units or nil for all, reason = "flip"|"shop",
---   deal = a Named Gear row's deal: check that the resale still pays before offering to buy }
+--   deal = a BoE row's deal: check that the resale still pays before offering to buy }
 function B:Start(itemID, opts)
   if not G.Scanner.ahOpen then setStatus("Open the auction house to buy.") return end
   self.itemID, self.opts = itemID, opts or {}
