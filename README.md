@@ -150,8 +150,20 @@ Sell           What you can auction from your bags, with a suggested price and t
                Skip leaves one for later; right-click Skip to never list it.
                "List my flips" opens the window again; Settings turns it off.
 
-Ledger         Everything you bought and sold: AH sales (after the cut), AH
-               purchases, vendor sales and vendor purchases. It shows totals for
+Ledger         Raw gold covers looted coins, group shares and quest payouts.
+               /gilded gold shows this character's totals since login or reload
+               and an hourly rate after one minute. Wallet changes alone are
+               ignored so collecting AH mail will not count twice.
+
+               Player trades record the partner, money and items on both sides
+               after the game confirms success. Hover for details. Totals show
+               gross flows and each row shows net money. Only a single stack
+               exchanged for money gets an item price. Gifts, bundles and swaps
+               stay in Transactions. Recording starts when the addon is loaded.
+
+               AH and vendor purchases and sales are tracked too. Select a
+               source and optionally This character only before exporting CSV.
+               Profit by item uses only attributable transactions. Totals cover
                today, 7 days, 30 days and all time, plus profit by item. It has a
                CSV export. Click "Transactions" to switch to "Flips": one row for
                each auction house purchase, with what you paid, deposits lost on
@@ -187,7 +199,7 @@ Minimap        Left-click opens Gilded, right-click opens settings, drag to move
                The tooltip shows bag value and today's profit. /gilded minimap
                hides or shows it.
 
-Commands       /gilded  scan | flips | ahflips | names | craft | shop | sell | ledger | bags | house |
+Commands       /gilded  scan | flips | ahflips | names | craft | shop | sell | ledger | gold | bags | house |
                minimap | price <item name or link> | check | diag
 
 Something wrong? /gilded diag prints the client version, the last scan result

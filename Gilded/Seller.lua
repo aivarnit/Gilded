@@ -37,7 +37,7 @@ end)
 local function ledgerPrices()
   local byItem, byName, cutoff = {}, {}, time() - PAID_DAYS * 86400
   for _, e in ipairs(G.db.ledger) do
-    if (e.kind == "ahbuy" or e.kind == "vbuy") and e.t >= cutoff and (e.qty or 0) > 0 then
+    if (e.kind == "ahbuy" or e.kind == "vbuy" or (e.kind == "tradeout" and e.pricedItem)) and e.t >= cutoff and (e.qty or 0) > 0 then
       local p = { unit = e.amount / e.qty, t = e.t }
       if e.item and (not byItem[e.item] or e.t >= byItem[e.item].t) then byItem[e.item] = p end
       if e.name and (not byName[e.name] or e.t >= byName[e.name].t) then byName[e.name] = p end

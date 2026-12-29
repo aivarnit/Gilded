@@ -3,7 +3,7 @@ local ADDON, G = ...
 G = G or {}
 _G.Gilded = G
 G.name = ADDON or "Gilded"
-G.version = "1.13.0"
+G.version = "1.14.0"
 
 local DEFAULTS = {
   prices = {},       -- [itemID] = { min, market, qty, t }   (from your own in-game scans)
@@ -585,6 +585,7 @@ SlashCmdList.GILDED = function(msg)
   elseif cmd == "craft" then G.UI:Show("craft")
   elseif cmd == "shop" then G.UI:Show("shop")
   elseif cmd == "ledger" then G.UI:Show("ledger")
+  elseif cmd == "gold" then G.Ledger:GoldSession()
   elseif cmd == "bags" then G.UI:Show("bags")
   elseif cmd == "house" then G.Prices:ReportHouse()
   elseif cmd == "diag" then G:Diag()
@@ -599,7 +600,7 @@ SlashCmdList.GILDED = function(msg)
     G:Print(G.ItemName(id) .. " vendor " .. G.Money(G.Vendor:Sell(id)))
     G.Prices:Diagnostics(id, function(label, value) G:Print(label .. "  " .. value) end)
   else
-    G:Print("/gilded [scan | flips | ahflips | names | craft | shop | sell | ledger | bags | house | minimap | price <item> | check | diag]")
+    G:Print("/gilded [scan | flips | ahflips | names | craft | shop | sell | ledger | gold | bags | house | minimap | price <item> | check | diag]")
   end
 end
 
