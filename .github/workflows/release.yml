@@ -3,6 +3,7 @@ name: release
 # Push a tag like v1.2.0 to build Gilded.exe and the addon zip from this source code
 # and publish them as a GitHub release.
 on:
+  workflow_dispatch:
   push:
     tags: ["v*"]
 
@@ -11,12 +12,23 @@ permissions:
 
 jobs:
   release:
+    if: github.event_name == 'push' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     env:
       GOPROXY: direct
       GOSUMDB: "off"   # go.sum in the repo still pins every dependency's hash
     steps:
       - uses: actions/checkout@v4
+
+      - name: Resolve release version
+        run: |
+          set -euo pipefail
+          tag="v$(awk '/^## Version: / {print $3}' Gilded/Gilded.toc)"
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            tag="$GITHUB_REF_NAME"
+          fi
+          echo "RELEASE_TAG=$tag" >> "$GITHUB_ENV"
 
       - uses: actions/setup-go@v5
         with:
@@ -35,7 +47,7 @@ jobs:
 
       - name: Build Gilded.exe
         run: |
-          VERSION="${GITHUB_REF_NAME#v}"
+          VERSION="${RELEASE_TAG#v}"
           GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath \
             -ldflags "-H windowsgui -s -w -X main.version=${VERSION}" -o dist/Gilded.exe ./app
           python package.py --with-data
@@ -45,5 +57,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" dist/Gilded.exe dist/Gilded-*.zip dist/SHA256SUMS.txt \
-            --title "Gilded $GITHUB_REF_NAME" --generate-notes
+          gh release create "$RELEASE_TAG" --target "$GITHUB_SHA" dist/Gilded.exe dist/Gilded-*.zip dist/SHA256SUMS.txt \
+            --title "Gilded $RELEASE_TAG" --generate-notes
