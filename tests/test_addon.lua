@@ -377,6 +377,35 @@ local sf = G.Scanner:Flips()
 local foundSyncFlip = false
 for _, r in ipairs(sf) do if r[1] == 2589 and r[6] == "sync" and r[5] == 320 and r[7] == 13 * 40 - 320 then foundSyncFlip = true end end
 check("sync flips", foundSyncFlip)
+do -- the feed's vendor price (2g 50s) is out of date: the game says 50s. Real rows from 2026-12-29.
+  local items, vs = GildedSyncData.houses[110].items, GildedSyncData.vendorSell
+  local rows = {
+    [273130] = { 5600, 5654, 160, 159, 3031646 }, [273131] = { 5098, 5460, 518, 512, 9540447 },
+    [273125] = { 5600, 5865, 593, 592, 10907753 }, [273128] = { 6849, 6856, 198, 197, 3539342 },
+    [273127] = { 6267, 6273, 480, 465, 8052292 }, [273129] = { 11800, 20451, 162, 59, 204547 },
+  }
+  local function listed()
+    local n, negative = 0, 0
+    local list, outdated = G.Scanner:Flips()
+    for _, r in ipairs(list) do
+      if rows[r[1]] then n = n + 1 end
+      if r[7] < 0 then negative = negative + 1 end
+    end
+    return n, negative, outdated
+  end
+  for id, row in pairs(rows) do
+    items[id], vs[id] = row, 25000
+    MOCK.items[id] = { name = "Component " .. id, sell = 5000 }
+  end
+  local n, negative = listed()
+  check("feed vendor price stands until the game answers", n == 6 and negative == 0, n)
+  MOCK.flush()
+  local n2, negative2, outdated = listed()
+  check("outdated vendor price: flips left out", n2 == 0 and negative2 == 0 and outdated == 6, n2 .. "/" .. tostring(outdated))
+  for id in pairs(rows) do vs[id] = 5000 end
+  check("same vendor price again: flips are back", listed() == 6)
+  for id in pairs(rows) do items[id], vs[id], MOCK.items[id], G.db.vendorSell[id] = nil, nil, nil, nil end
+end
 local fa = G.Crafting:Recipes("First Aid", false)
 check("sync recipes", #fa == 1 and fa[1].reagents[2589] == 2)
 

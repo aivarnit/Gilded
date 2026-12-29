@@ -294,8 +294,11 @@ end
 -- Returns a list of { itemID, qty, cheapestAH, vendor, profit, src, cost } sorted by profit.
 -- Uses every listing from your latest in-game scan; falls back to Gilded Sync's
 -- precomputed flip counts when you haven't scanned this session.
+-- Also returns how many downloaded flips were left out because their vendor price is out of date.
+local asked = {} -- [itemID] = true: vendor price requested from the game this session
 function S:Flips()
   local out, minProfit = {}, G.settings.minFlipProfit or 0
+  local outdated, unknown = 0, {}
   local seen = {}
   -- listings: this session's full scan, or the cheapest listings saved from the last one
   local source = self:CurrentListings()
@@ -332,12 +335,25 @@ function S:Flips()
       local fq, fp = row[4], row[5]
       local vendor = G.Vendor:Sell(itemID)
       if fq and fq > 0 and fp and fp >= minProfit and vendor and not S:IsFlipHidden(itemID) then
-        out[#out + 1] = { itemID, fq, row[1], vendor, fp, "sync", vendor * fq - fp }
+        -- fq and fp were counted with the feed's vendor price. If the game pays something else
+        -- (Blizzard changes some without notice), they're wrong and can't be corrected here.
+        local feedVendor = sync.vendorSell and sync.vendorSell[itemID]
+        if feedVendor and feedVendor ~= vendor then
+          outdated = outdated + 1
+        else
+          out[#out + 1] = { itemID, fq, row[1], vendor, fp, "sync", vendor * fq - fp }
+          -- only the feed's word for it so far: ask the game, once
+          if not G.db.vendorSell[itemID] and not asked[itemID] then
+            asked[itemID] = true
+            unknown[#unknown + 1] = itemID
+          end
+        end
       end
     end
+    G.QueueItemLoads(unknown)
   end
   table.sort(out, function(a, b) return a[5] > b[5] end)
-  return out
+  return out, outdated
 end
 
 -- ---------------------------------------------------------------- vendor flip hide list

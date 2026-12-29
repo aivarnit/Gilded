@@ -955,7 +955,7 @@ UI.builders.flips = function(page)
     end
     status:SetText(GRAY .. table.concat(parts, "   ") .. "|r")
   end
-  local work = Worker(page, "flips", function() return G.Scanner:Flips() end, function(flips)
+  local work = Worker(page, "flips", function() return G.Scanner:Flips() end, function(flips, outdated)
     local S = G.Scanner
     local total, need = 0, 0
     for _, r in ipairs(flips) do total = total + r[5]; need = need + (r[7] or 0) end
@@ -964,6 +964,9 @@ UI.builders.flips = function(page)
     if left > 0 then note = GRAY .. ("  (checking vendor prices: %d items left, list grows as they load)"):format(left) .. "|r" end
     if left == 0 and not next(S.listings) and not (G.db.cheap and next(G.db.cheap)) and not (_G.GildedSyncData and G.Prices:ActiveHouse()) then
       note = GRAY .. "  (flips need a scan this session, or Gilded Sync data)|r"
+    end
+    if (outdated or 0) > 0 then
+      note = note .. GRAY .. ("  (%d left out: downloaded vendor price is out of date)"):format(outdated) .. "|r"
     end
     summary:SetText(("%d items below vendor price: spend %s, vendor them for %s profit.%s")
       :format(#flips, G.Money(need, true), GREEN .. G.Money(total, true) .. "|r", note))
