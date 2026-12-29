@@ -425,32 +425,50 @@ G:Listen("DB_READY", function()
 end)
 
 -- ---------------------------------------------------------------- reports
--- filter: "all" | "ah" | "vendor"; since: unix time or nil
-function L:Entries(filter, since, charOnly)
-  local out, me = {}, G.CharKey()
+-- Keep gross trade flows even when both parties offered gold.
+local function matches(e, filter, since, me, itemOnly)
+  if itemOnly and (e.src == "raw" or (e.trade and not e.pricedItem)) then return false end
+  if (since and e.t < since) or (me and e.char ~= me) then return false end
+  if filter == "ah" then return e.kind == "ahsale" or e.kind == "ahbuy" or e.kind == "ahdeposit" end
+  if filter == "vendor" then return e.kind == "vsale" or e.kind == "vbuy" end
+  if filter == "loot" then return e.kind == "loot" or e.kind == "split" end
+  if filter == "quest" then return e.kind == "quest" end
+  if filter == "trade" or filter == "raw" then return e.src == filter end
+  return true
+end
+
+function L:Entries(filter, since, charOnly, itemOnly)
+  local out, me = {}, charOnly and G.CharKey()
   for _, e in ipairs(G.db.ledger) do
-    local ok = (not since or e.t >= since) and (not charOnly or e.char == me)
-    if ok and filter == "ah" then ok = e.kind == "ahsale" or e.kind == "ahbuy" or e.kind == "ahdeposit" end
-    if ok and filter == "vendor" then ok = e.kind == "vsale" or e.kind == "vbuy" end
-    if ok then out[#out + 1] = e end
+    if matches(e, filter, since, me, itemOnly) then out[#out + 1] = e end
   end
   table.sort(out, function(a, b) return a.t > b.t end)
   return out
 end
 
-function L:Totals(since, filter, charOnly)
-  local income, spent = 0, 0
-  for _, e in ipairs(self:Entries(filter or "all", since, charOnly)) do
-    if L.INCOME[e.kind] then income = income + e.amount else spent = spent + e.amount end
+local function flows(e)
+  if e.trade then return e.trade.received, e.trade.paid end
+  if L.INCOME[e.kind] then return e.amount, 0 end
+  return 0, e.amount
+end
+
+function L:Totals(since, filter, charOnly, itemOnly)
+  local income, spent, me = 0, 0, charOnly and G.CharKey()
+  -- Summaries don't require four additional sorts of the transaction log.
+  for _, e in ipairs(G.db.ledger) do
+    if matches(e, filter, since, me, itemOnly) then
+      local got, paid = flows(e)
+      income, spent = income + got, spent + paid
+    end
   end
   return income, spent, income - spent
 end
 
 -- Per-item profit: what you sold an item for vs what you paid for it and lost in deposits.
 -- Grouped by name, because each "of the ..." version of a piece is its own item.
-function L:ByItem(since)
+function L:ByItem(since, filter, charOnly)
   local by = {}
-  for _, e in ipairs(self:Entries("all", since)) do
+  for _, e in ipairs(self:Entries(filter, since, charOnly, true)) do
     local key = e.name and e.name:lower() or e.item or "?"
     local row = by[key]
     if not row then row = { item = e.item, name = e.name, sold = 0, soldQty = 0, bought = 0, boughtQty = 0, lost = 0 }; by[key] = row end
@@ -473,7 +491,10 @@ end
 function L:Flips(charOnly)
   local list, byName, byBase = {}, {}, {}
   local order = {}
-  for i, e in ipairs(G.db.ledger) do order[i] = { e, i } end
+  for i, e in ipairs(G.db.ledger) do
+    if e.kind == "ahbuy" or e.kind == "ahsale" or e.kind == "vsale" or e.kind == "ahdeposit" or
+       (e.kind == "tradein" and e.pricedItem) then order[#order+1] = { e, i } end
+  end
   table.sort(order, function(a, b)
     if a[1].t ~= b[1].t then return a[1].t < b[1].t end
     local x, y = a[1].kind == "ahbuy", b[1].kind == "ahbuy"
@@ -510,7 +531,7 @@ function L:Flips(charOnly)
                   lost = 0, tries = 0, kept = e.kept, char = e.char, listed = 0, risk = 0 }
       list[#list + 1] = r
       if not e.kept then push(byName, e.name and e.name:lower(), r); push(byBase, e.item and G.BaseID(e.item), r) end
-    elseif e.kind == "ahsale" or e.kind == "vsale" or e.kind == "ahdeposit" then
+    elseif e.kind == "ahsale" or e.kind == "vsale" or e.kind == "ahdeposit" or e.kind == "tradein" then
       local need = qty
       for _, r in ipairs(matches(e.name, e.item)) do
         if need <= 0 then break end
@@ -598,13 +619,15 @@ end
 local function quoted(name, item) return '"' .. (name or tostring(item or "")):gsub('"', "'") .. '"' end
 local function whole(n) return ("%d"):format(math.floor((n or 0) + 0.5)) end
 
-function L:CSV()
-  local lines = { "date,character,type,item,quantity,amount_copper,note" }
-  for _, e in ipairs(self:Entries("all")) do
-    local sign = L.INCOME[e.kind] and 1 or -1
+function L:CSV(filter, charOnly, itemOnly)
+  local lines = { "date,character,type,item,quantity,amount_copper,note,partner,received_copper,paid_copper,items_received,items_given,quest_id" }
+  for _, e in ipairs(self:Entries(filter, nil, charOnly, itemOnly)) do
+    local got, paid = flows(e)
+    local t = e.trade
     local note = e.kind == "ahdeposit" and (e.src .. (e.unknown and ", deposit unknown" or "")) or ""
-    lines[#lines + 1] = table.concat({ date("%Y-%m-%d %H:%M", e.t), e.char or "", L.KIND_LABEL[e.kind] or e.kind, quoted(e.name, e.item),
-      e.qty or 1, whole(sign * (e.amount or 0)), '"' .. note .. '"' }, ",")
+    lines[#lines + 1] = table.concat({ date("%Y-%m-%d %H:%M", e.t), e.char or "", L.KIND_LABEL[e.kind] or e.kind,
+      quoted(e.name, e.item), e.qty or 1, whole(got - paid), quoted(note), quoted(t and t.partner),
+      whole(got), whole(paid), quoted(t and self:TradeItems(t.taken)), quoted(t and self:TradeItems(t.given)), e.questID or "" }, ",")
   end
   return table.concat(lines, "\n")
 end

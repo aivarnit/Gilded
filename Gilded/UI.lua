@@ -1634,16 +1634,25 @@ UI.builders.ledger = function(page)
   local state = { filter = "all", flips = "all", view = "tx", mine = false }
   local filter = Cycle(page, 110, function()
       if state.view == "flips" then return { { "all", "All flips" }, { "open", "Not sold yet" }, { "sold", "Sold" }, { "kept", "Kept" } } end
-      return { { "all", "All sources" }, { "ah", "Auction house" }, { "vendor", "Vendor" } } end,
+      local options = { { "all", "All sources" }, { "ah", "Auction house" }, { "vendor", "Vendor" }, { "trade", "Player trades" } }
+      if state.view == "tx" then
+        options[5], options[6], options[7] = { "raw", "Raw gold" }, { "loot", "Loot" }, { "quest", "Quests" }
+      end
+      return options
+    end,
     function() return state.view == "flips" and state.flips or state.filter end,
     function(v) state[state.view == "flips" and "flips" or "filter"] = v; page:Refresh() end)
   filter:SetPoint("TOPLEFT", 0, 0)
   local view = Cycle(page, 120, function() return { { "tx", "Transactions" }, { "flips", "Flips" }, { "item", "Profit by item" } } end,
-    function() return state.view end, function(v) state.view = v; filter.Refresh(); page:Refresh() end)
+    function() return state.view end, function(v)
+      state.view = v
+      if v == "item" and (state.filter == "raw" or state.filter == "loot" or state.filter == "quest") then state.filter = "all" end
+      filter.Refresh(); page:Refresh()
+    end)
   view:SetPoint("LEFT", filter, "RIGHT", 6, 0)
   local mine = Check(page, "This character only", function() return state.mine end, function(v) state.mine = v; page:Refresh() end)
   mine:SetPoint("LEFT", view, "RIGHT", 8, 0)
-  local export = Button(page, "Export CSV", 100, function() UI:ShowExport(state.view == "flips" and G.Ledger:FlipsCSV(state.mine) or G.Ledger:CSV()) end)
+  local export = Button(page, "Export CSV", 100, function() UI:ShowExport(state.view == "flips" and G.Ledger:FlipsCSV(state.mine) or G.Ledger:CSV(state.filter, state.mine, state.view == "item")) end)
   export:SetPoint("TOPRIGHT", 0, 0)
 
   local sums = {}
@@ -1663,9 +1672,9 @@ UI.builders.ledger = function(page)
   local txCols = {
     { title = "When", width = 100, text = function(e) return date("%b %d %H:%M", e.t) end, sort = function(e) return e.t end },
     { title = "Type", width = 80, text = function(e) return G.Ledger.KIND_LABEL[e.kind] or e.kind end, sort = function(e) return e.kind end },
-    { title = "Item", width = 240, text = function(e) return ledgerCell(e.item, e.name) end, sort = function(e) return e.name or "" end },
+    { title = "Item / source", width = 240, text = function(e) return ledgerCell(e.item, e.name) end, sort = function(e) return e.name or "" end },
     { title = "Qty", width = 40, align = "RIGHT", text = function(e) return e.qty end, sort = function(e) return e.qty end },
-    { title = "Amount", width = 100, align = "RIGHT", text = function(e) if e.unknown then return GRAY .. "?|r" end return colorMoneyShort(G.Ledger.INCOME[e.kind] and e.amount or -e.amount) end, sort = function(e) return G.Ledger.INCOME[e.kind] and e.amount or -e.amount end },
+    { title = "Amount", width = 100, align = "RIGHT", text = function(e) if e.unknown then return GRAY .. "?|r" end return (not G.Ledger.INCOME[e.kind] and e.amount > 0 and RED .. "-|r" or "") .. colorMoneyShort(G.Ledger.INCOME[e.kind] and e.amount or -e.amount) end, sort = function(e) return G.Ledger.INCOME[e.kind] and e.amount or -e.amount end },
     { title = "Character", width = 110, text = function(e) return GRAY .. (e.char or ""):gsub("%-.*", "") .. "|r" end, sort = function(e) return e.char or "" end },
   }
   local itemCols = {
@@ -1679,13 +1688,22 @@ UI.builders.ledger = function(page)
     if mouse == "RightButton" and IsShiftKeyDown() then G.Ledger:Remove(e); page:Refresh() end
   end, function(e, tt)
     tt:AddLine(ledgerCell(e.item, e.name))
+    if e.questID then tt:AddLine("Quest #" .. e.questID) end
+    local t = e.trade
+    if t then
+      tt:AddDoubleLine("Trade partner", t.partner)
+      tt:AddDoubleLine("Received", G.Money(t.received))
+      for _, x in ipairs(t.taken) do tt:AddLine("+ " .. x.qty .. "x " .. x.name, 0.3, 1, 0.5) end
+      tt:AddDoubleLine("Gave", G.Money(t.paid))
+      for _, x in ipairs(t.given) do tt:AddLine("- " .. x.qty .. "x " .. x.name, 1, 0.5, 0.5) end
+    end
     tt:AddLine(GRAY .. "Shift+right-click to remove this entry from the ledger.|r", 1, 1, 1, true)
   end)
   txList:SetPoint("TOPLEFT", 0, -64); txList:SetPoint("BOTTOMRIGHT", 0, 0)
   txList.sortCol, txList.sortDesc = 1, true
   local itemList = List(page, itemCols)
   itemList:SetPoint("TOPLEFT", 0, -64); itemList:SetPoint("BOTTOMRIGHT", 0, 0)
-  itemList.sortCol, itemList.sortDesc = 4, true
+  itemList.sortCol, itemList.sortDesc = 5, true
 
   -- one row per purchase: what it cost in all and what came back
   local dash = GRAY .. "-|r"
@@ -1783,13 +1801,13 @@ UI.builders.ledger = function(page)
     flipList:SetShown(state.view == "flips")
     if state.view == "flips" then return showFlips() end
     for i, p in ipairs(periods) do
-      local inc, spent, net = G.Ledger:Totals(p[2](), state.filter, state.mine)
+      local inc, spent, net = G.Ledger:Totals(p[2](), state.filter, state.mine, state.view == "item")
       sums[i]:SetText(GOLD .. p[1] .. "|r\n" .. GREEN .. "+" .. G.MoneyShort(inc) .. "|r  " .. RED .. "-" .. G.MoneyShort(spent) .. "|r\n= " .. (net < 0 and RED .. "-|r" or "") .. colorMoneyShort(net))
     end
     if state.view == "tx" then
       txList:SetData(G.Ledger:Entries(state.filter, nil, state.mine))
     else
-      local rows = G.Ledger:ByItem(nil)
+      local rows = G.Ledger:ByItem(nil, state.filter, state.mine)
       itemList:SetData(rows)
     end
   end

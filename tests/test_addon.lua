@@ -2709,5 +2709,84 @@ do
   check("matched repricing is not a sale", G.db.sales[mat][1][2] == 0)
 end
 
+-- Source-specific gold and confirmed player trades.
+do
+  local L = G.Ledger
+  G.db.ledger, G.db.posts = {}, {}
+  local function chat(msg, line)
+    MOCK.fire("CHAT_MSG_MONEY", msg, "", "", "", "", "", "", "", "", "", line)
+  end
+  YOU_LOOT_MONEY = "You loot %s"
+  LOOT_MONEY_SPLIT = "Your share of the loot is %s."
+  YOU_LOOT_MONEY_GUILD = "You loot %s (%s deposited to guild bank)"
+  chat("You loot 1 Gold, 2 Silver, 3 Copper", 42)
+  chat("You loot 1 Gold, 2 Silver, 3 Copper", 42)
+  chat("Your share of the loot is 3 Silver, 4 Copper.", 43)
+  chat("You loot 5 Copper (1 Gold deposited to guild bank)", 44)
+  chat("Someone loots 100 Gold", 45)
+  chat("You loot 6|TInterface\\MoneyFrame\\UI-SilverIcon:12|t", 46)
+  MOCK.fire("PLAYER_MONEY")
+  check("loot excludes guild deposits, duplicate chat and unrelated gold", #L:Entries("loot") == 4 and L:Totals(nil, "loot") == 11112, L:Totals(nil, "loot"))
+  YOU_LOOT_MONEY, GOLD_AMOUNT = "Ihr plündert %s.", "%d Gold"
+  chat("Ihr plündert 2 Gold.", 47)
+  check("localized loot", L:Totals(nil, "loot") == 31112)
+  MOCK.fire("QUEST_TURNED_IN", 1234, 200, 5000)
+  MOCK.fire("QUEST_TURNED_IN", 4321, 100, 0)
+  check("reward counted without XP or zero payout", L:Totals(nil, "quest") == 5000 and #L:Entries("quest") == 1)
+  check("raw total, no invented item profit", L:Totals(nil, "raw") == 36112 and #L:ByItem() == 0)
+  MOCK.now = MOCK.now + 3600
+  SlashCmdList.GILDED("gold")
+  check("session report", MOCK.chat[#MOCK.chat]:find("per hour", 1, true))
+  ERR_TRADE_COMPLETE, ERR_TRADE_CANCELLED = "Trade complete", "Trade cancelled"
+  local paid, received, given, taken = 0, 0, {}, {}
+  GetUnitName = function() return "Partner-Forever" end
+  GetPlayerTradeMoney = function() return paid end
+  GetTargetTradeMoney = function() return received end
+  local function info(x) if x then return x[1], "icon", x[2] end end
+  GetTradePlayerItemInfo = function(i) return info(given[i]) end
+  GetTradeTargetItemInfo = function(i) return info(taken[i]) end
+  local function link(x) return x and ("|Hitem:" .. x[3] .. "|h[" .. x[1] .. "]|h") end
+  GetTradePlayerItemLink = function(i) return link(given[i]) end
+  GetTradeTargetItemLink = function(i) return link(taken[i]) end
+  local function open()
+    MOCK.fire("TRADE_SHOW")
+    MOCK.fire("TRADE_ACCEPT_UPDATE", 1, 0)
+  end
+  local function done()
+    MOCK.fire("UI_INFO_MESSAGE", 1, ERR_TRADE_COMPLETE)
+    MOCK.fire("UI_INFO_MESSAGE", 1, ERR_TRADE_COMPLETE)
+  end
+  received = 20000
+  open(); MOCK.fire("TRADE_CLOSED"); MOCK.flush(); done()
+  open(); MOCK.fire("UI_ERROR_MESSAGE", 1, ERR_TRADE_CANCELLED); done()
+  open(); MOCK.fire("TRADE_REQUEST_CANCEL"); done()
+  check("cancel and timeout never pay", #L:Entries("trade") == 0)
+  local cloth = { "Linen Cloth", 2, 2589 }
+  L:Add("ahbuy", 2589, 2, 200, "mail", nil, "Linen Cloth")
+  given = {cloth, [7] = {"Not traded", 1, 995}}
+  open(); received = 300; MOCK.fire("TRADE_ACCEPT_UPDATE", 1, 1)
+  MOCK.fire("TRADE_CLOSED"); given, received = {}, 0; done()
+  local e = L:Entries("trade")[1]
+  check("trade snapshots final offer and omits enchant slot", e and e.item == 2589 and e.qty == 2 and e.amount == 300 and #e.trade.given == 1)
+  check("direct sale settles flip without AH cut", L:Flips()[1].profit == 100)
+  paid, taken = 150, {cloth}
+  open(); done()
+  check("direct purchase item profit", L:ByItem(nil, "trade")[1].profit == 150)
+  paid, received, taken = 40, 90, {}
+  open(); done()
+  given, taken, paid, received = {cloth}, {{"Ore, fine", 1, 2770}}, 0, 0
+  open(); done()
+  check("barter records both items", #L:Entries("trade") == 4 and #L:ByItem(nil, "trade") == 1)
+  local got, spent, net = L:Totals(nil, "trade")
+  check("trade gross and net", got == 390 and spent == 190 and net == 200)
+  local csv = L:CSV("trade", true)
+  check("trade export includes partner, sides, signed cost", csv:find("Partner%-Forever") and csv:find('"1x Ore, fine"',1,true) and csv:find(",-150,",1,true) and not csv:find("Quest"))
+  L:Add("quest", nil, 1, 200, "raw", nil, "Other toon").char = "Other-Forever"
+  check("character and source filters agree", L:Totals(nil,"raw",true) == 36112 and not L:CSV("raw",true):find("Other toon"))
+  G.UI:Show("ledger")
+  check("ledger renders new sources", not G.UI.pages.ledger.errText or not G.UI.pages.ledger.errText._shown)
+  check("no event errors", #G.errors == 0, G.errors[1])
+end
+
 print(("%d passed, %d failed"):format(passed, failed))
 return failed
