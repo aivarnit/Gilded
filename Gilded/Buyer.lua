@@ -77,6 +77,11 @@ G:On("COMMODITY_SEARCH_RESULTS_UPDATED", function(itemID)
     setStatus("Nothing left under " .. G.Money(cap) .. " for " .. G.ItemName(itemID) .. ".")
     return
   end
+  if B.opts.maxTotal and cost > B.opts.maxTotal then
+    B:Cancel()
+    setStatus("Total exceeds your shopping budget. Cancelled.")
+    return
+  end
   B.pick = { qty = qty, cost = cost }
   B.state = "ready"
   setStatus(("%s x%d for %s (avg %s)"):format(G.ItemName(itemID), qty, G.Money(cost), G.Money(cost / qty)), "Buy")
@@ -144,6 +149,11 @@ local function onItemResults(itemKey)
       local units = G.AuctionUnits(B.itemID, r.quantity)
       local unit = r.buyoutAmount / units
       if cap and unit >= cap then break end
+      if B.opts.maxTotal and r.buyoutAmount > B.opts.maxTotal then
+        B:Cancel()
+        setStatus("Stack exceeds your shopping budget. Cancelled.")
+        return
+      end
       B.pick = { auctionID = r.auctionID, cost = r.buyoutAmount, qty = units }
       if B.opts.deal then
         B.check = { pages = 0, itemKey = itemKey }
@@ -231,6 +241,11 @@ G:On("COMMODITY_PRICE_UPDATED", function(unitPrice, totalPrice)
   if cap and unitPrice and unitPrice >= cap then
     B:Cancel()
     setStatus("Price rose to " .. G.Money(unitPrice) .. " each, above your cap. Cancelled.")
+    return
+  end
+  if B.opts.maxTotal and (not totalPrice or totalPrice > B.opts.maxTotal) then
+    B:Cancel()
+    setStatus("Total exceeds your shopping budget. Cancelled.")
     return
   end
   B.pick.cost = totalPrice

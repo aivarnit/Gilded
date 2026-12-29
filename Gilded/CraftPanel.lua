@@ -14,9 +14,9 @@ local function onEnter(self)
   GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
   GameTooltip:AddLine("Gilded: one craft", 1, 0.82, 0)
   for itemID, qty in pairs(r.reagents) do
-    local unit, src = G.Crafting:ReagentCost(itemID)
+    local unit, src = G.Crafting:ReagentCost(itemID, qty)
     GameTooltip:AddDoubleLine(qty .. "x " .. G.ItemName(itemID),
-      unit and (G.Coins(unit * qty) .. GRAY .. (src == "ah" and " (AH)|r" or " (vendor)|r")) or (RED .. "no price|r"), 1, 1, 1, 1, 1, 1)
+      unit and (G.Coins(unit) .. GRAY .. (src == "ah" and " (AH)|r" or " (" .. src .. ")|r")) or (RED .. "no price|r"), 1, 1, 1, 1, 1, 1)
   end
   if r.ahNet then
     local makes = r.outQty ~= 1 and (" x%g"):format(r.outQty) or ""

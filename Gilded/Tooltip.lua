@@ -47,7 +47,7 @@ function T:AddLines(tooltip, itemID)
   end
   local sales = G.Prices:Sales(itemID)
   if sales and (unit or sales.perDay > 0) then
-    tooltip:AddDoubleLine("Sold" .. (sales.src ~= "feed" and " (est.)" or ""), G.Prices.FmtCount(sales.perDay) .. " a day", 1, 1, 1, 1, 1, 1)
+    tooltip:AddDoubleLine("Sold (est.)", G.Prices.FmtCount(sales.perDay) .. " a day", 1, 1, 1, 1, 1, 1)
     added = true
   end
   local craftCost = T:CraftCost(itemID)
@@ -82,9 +82,9 @@ function T:CraftCost(itemID)
     if r.out == itemID then
       local c = 0
       for rid, q in pairs(r.reagents) do
-        local u = G.Crafting:ReagentCost(rid)
+        local u = G.Crafting:ReagentCost(rid, q)
         if not u then c = nil break end
-        c = c + u * q
+        c = c + u
       end
       if c then
         c = c / math.max(r.outQty or 1, 1)
@@ -145,7 +145,11 @@ function T:BagValue()
   end
   local rows, ahTotal, vendorTotal, best = {}, 0, 0, 0
   for id, n in pairs(counts) do
-    local ah = (not bound[id]) and G.Prices:Value(id) or nil
+    local ah
+    if not bound[id] then
+      local usual, source = G.Prices:Reference(id)
+      ah = source == "history" and usual or G.Prices:Value(id)
+    end
     local vendor = G.Vendor:Sell(id) or 0
     local r = { itemID = id, count = n, ahUnit = ah, vendorUnit = vendor,
       ahTotal = ah and ah * n or nil, vendorTotal = vendor * n, bound = bound[id] }

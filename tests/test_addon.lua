@@ -40,7 +40,8 @@ check("stats min", min == 10, min)
 check("stats qty", qty == 21, qty)
 check("stats market reasonable", market >= 10 and market <= 12, market)
 local m2 = select(2, G.Prices.Stats({ { 100, 1 }, { 100000, 3 } }))
-check("stats outlier ignored", m2 == 100, m2)
+check("cheap minority cannot set market", m2 == 100000, m2)
+check("expensive minority cannot set market", select(2, G.Prices.Stats({ { 100, 3 }, { 100000, 1 } })) == 100)
 
 -- ---------------------------------------------------------------- scan
 MOCK.replicate = {
@@ -394,16 +395,18 @@ do -- the feed's vendor price (2g 50s) is out of date: the game says 50s. Real r
     return n, negative, outdated
   end
   for id, row in pairs(rows) do
-    items[id], vs[id] = row, 25000
+    items[id], vs[id], G.db.vendorSell[id] = row, 25000, 25000 -- stale even on disk
     MOCK.items[id] = { name = "Component " .. id, sell = 5000 }
   end
   local n, negative = listed()
-  check("feed vendor price stands until the game answers", n == 6 and negative == 0, n)
+  check("unverified flips wait for game data", n == 0 and negative == 0, n)
   MOCK.flush()
   local n2, negative2, outdated = listed()
   check("outdated vendor price: flips left out", n2 == 0 and negative2 == 0 and outdated == 6, n2 .. "/" .. tostring(outdated))
   for id in pairs(rows) do vs[id] = 5000 end
-  check("same vendor price again: flips are back", listed() == 6)
+  check("mismatched aggregates remain impossible even after vendor correction", listed() == 0)
+  for id in pairs(rows) do items[id] = { 4500, 4500, 1, 1, 500 } end
+  check("corrected price and aggregate restore real flips", listed() == 6)
   for id in pairs(rows) do items[id], vs[id], MOCK.items[id], G.db.vendorSell[id] = nil, nil, nil, nil end
 end
 local fa = G.Crafting:Recipes("First Aid", false)
@@ -724,7 +727,7 @@ check("sales lines", table.concat(lines, "|"):find("84/day") and table.concat(li
 -- tooltip shows it
 GameTooltip._lines = {}
 MOCK.tooltipFn(GameTooltip, { id = 2996 })
-check("tooltip sales line", table.concat(GameTooltip._lines, "\n"):find("Sold = 84 a day") ~= nil, table.concat(GameTooltip._lines, "\n"))
+check("tooltip sales line", table.concat(GameTooltip._lines, "\n"):find("Sold (est.) = 84 a day", 1, true) ~= nil, table.concat(GameTooltip._lines, "\n"))
 -- pages render with the new columns
 for _, pg in ipairs({ "flips", "craft" }) do
   local okp, perr = pcall(G.UI.Show, G.UI, pg)
@@ -737,8 +740,8 @@ G.settings.house = "auto"
 -- ---------------------------------------------------------------- 1.6.1: vendor flip hide list
 MOCK.items[5530] = { name = "Blinding Powder", sell = 125 }
 MOCK.items[9998] = { name = "Old Mace", sell = 500 }
-G.db.vendorSell[5530] = 125
-G.db.vendorSell[9998] = 500
+G.Vendor:LearnSell(5530, 125)
+G.Vendor:LearnSell(9998, 500)
 G.Scanner.listings = { [5530] = { { 100, 420 } }, [9998] = { { 300, 2 } } }
 G.Scanner.listingsTime = MOCK.now
 G.settings.source = "scan"
@@ -880,7 +883,7 @@ G.Prices:Observe(4306, 50, 60, 30, MOCK.now)
 G.Prices:Observe(4306, 45, 58, 25, MOCK.now + 60)
 G.Prices:Observe(4306, 55, 62, 20, MOCK.now + 120)
 local c = G.db.history[4306][G.Day(MOCK.now)]
-check("candle low/high/open/close", c[1] == 40 and c[4] == 55 and c[5] >= 55 and c[6] == 20 and c[2] == 62, table.concat({ c[1], c[3] or -1, c[4], c[5], c[6] }, ","))
+check("candle low/high/open/close", c[1] == 40 and c[4] == 55 and c[5] >= 55 and c[6] == 20 and c[2] == 60, table.concat({ c[1], c[3] or -1, c[4], c[5], c[6] }, ","))
 local cs = G.Prices:Candles(4306, 7)
 check("candles sorted, old entries upgraded", #cs == 4 and cs[1][1] < cs[4][1] and cs[1][4] == cs[1][2], #cs)
 
@@ -1028,7 +1031,7 @@ do
   local cs = G.Prices:Candles(31337, 30)
   check("shipped history on the chart", #cs == 3 and cs[1][2] == 90 and cs[2][3] == 110 and cs[3][7] == 7)
   G.db.history[31337] = { [td - 1] = { 300, 300 } }
-  check("own days win over shipped ones", G.Prices:Days(31337)[td - 1][1] == 300 and G.Prices:Days(31337)[td - 2][1] == 110)
+  check("merge retains lower observed low", G.Prices:Days(31337)[td - 1][1] == 101 and G.Prices:Days(31337)[td - 2][1] == 110)
   check("shipped history isn't copied into saved data", G.db.history[31337][td - 2] == nil)
   G.db.history[31337] = nil
   G.cdb.matchedHouse = 111
@@ -1194,20 +1197,19 @@ do
   local rows = N:Deals()
   check("downloaded BoE deal without a scan", #rows == 1 and rows[1].key == deal and rows[1].cheapest == 60000 and rows[1].resale > 120000 and rows[1].resale < 199000, rows[1] and rows[1].resale)
   check("with days of history behind it", rows[1] and rows[1].est.days == 3 and rows[1].est.agree == 3 and rows[1].conf >= 2, rows[1] and rows[1].conf)
-  -- the piece sells 9 a day over 12 copies, 4 of them this one: 3 a day; 6 really counted in 24h
-  check("sales and copies listed too", rows[1] and rows[1].sold == 4.5 and rows[1].listed == 4, rows[1] and rows[1].sold)
-  local sync = _G.GildedSyncData
-  sync.namedSince = sync.time + 5 -- the first download with suffixes: nothing counted by suffix yet
-  local e = G.Prices:Sales(deal)
-  check("sales estimated from the piece's own", e and e.src == "estimate" and e.perDay == 3 and N.SoldPerDay(deal) == 3, e and e.perDay)
-  check("estimate is marked", G.Prices:SalesCell(deal, 4):find("~3", 1, true) ~= nil)
+  -- Demand for this suffix comes only from its own observed removals.
+  check("exact suffix estimate and copies", rows[1] and rows[1].sold == 6 and rows[1].listed == 4)
+  check("estimate is marked", G.Prices:SalesCell(deal, 4):find("~6", 1, true) ~= nil)
   local said = {}
   G.Prices:SalesLines(deal, 4, function(a, b) said[#said + 1] = a .. "=" .. b end)
-  check("tooltip says estimate", said[1] == "Sold (estimate)=~3/day" and said[2] == "This piece, any suffix=9/day", said[1])
+  check("tooltip separates exact from base", said[1] == "Sold (estimate)=~6/day" and said[2] == "This piece, any suffix=9/day", said[1])
+  local sync = _G.GildedSyncData
+  sync.namedSince = sync.time + 5
+  check("no demand inferred from unsold inventory", N.SoldPerDay(deal) == nil)
   S.names.minSales = 1
-  check("not hidden by Sold/day 1+", #N:Deals() == 1)
+  check("unknown demand fails minimum", #N:Deals() == 0)
   S.names.minSales = 0
-  check("a suffix only you scanned counts as one copy", math.abs(G.Prices:Sales(G.VariantKey(90005, 5)).perDay - 0.75) < 0.001)
+  check("no demand assigned to unknown suffix", G.Prices:Sales(G.VariantKey(90005, 5)) == nil)
   sync.namedSince = time() - 90000
   check("price of an exact name", G.Prices:Get(deal).min == 60000 and G.Prices:Get(90005).min == 50000 and G.Prices:Get(G.VariantKey(90005, 5)) == nil)
   G.UI:Show("names")
@@ -1673,7 +1675,7 @@ do
     local cols = {}
     for _, c in ipairs(page.list.columns) do cols[c.title] = c end
     check("column says Price data", cols["Price data"] ~= nil and cols["Sure"] == nil)
-    check("unknown speed shows ?", cols["Sold/day"].text(row(wand)):find("?", 1, true) ~= nil)
+    check("unknown speed shows ?", cols["Est/day"].text(row(wand)):find("?", 1, true) ~= nil)
     for _, known in ipairs({ false, true }) do
       if known then sales({ MOCK.now, 1, 4 * 3600 }) end
       page:Refresh()
@@ -2631,6 +2633,80 @@ do
   check("queue: your own choice stays", G.settings.sellDuration == 3)
   check("queue: no errors", #G.errors == 0, G.errors[1])
   MOCK.bags, MOCK.inbox = {}, {}
+end
+
+-- Pricing model 2: isolated US PvP Alliance snapshots. Keep sales even when
+-- stock vanishes, but never book a free craft or resurrect an old buyout.
+do
+  local P, S, C = G.Prices, G.Scanner, G.Crafting
+  local now = time()
+  local mat, output, stack = 810001, 810002, 810003
+  local items = {
+    [mat] = {0, 0, 0, 0, 0, 1, 3, 0, now - 100},
+    [output] = {500000, 500000, 1, 0, 0, 0, 0, 0, now - 100},
+    [stack] = {50, 50, 10, 0, 0, 0, 0, 0, now - 100, 50, -10},
+  }
+  G.cdb.house, G.settings.source, G.settings.ahCut = 110, "auto", 0.05
+  G.db.prices, G.db.history, G.db.cheap, G.db.cheapTime, G.db.sales = {}, {}, {}, nil, {}
+  S.listings, S.listingsTime = {}, nil
+  GildedSyncData = { time = now, salesSince = now - 90000, vendorSell = {}, houses = { [110] = { items = items } } }
+  local recipe = { out = output, outQty = 1, reagents = { [mat] = 10 } }
+  C:Evaluate(recipe)
+  check("empty row is not a price", not P:Get(mat) and not P:Value(mat) and not P:BuyCost(mat))
+  check("empty row preserves demand", P:Sales(mat).perDay == 3)
+  check("unpriced craft has no profit", recipe.missing and not recipe.best and not recipe.ahProfit and not recipe.vendorProfit)
+  G.db.vendorBuy[mat] = 300
+  check("vendor used when AH empty", C:Evaluate(recipe).cost == 3000 and not recipe.missing)
+  G.db.vendorBuy[mat] = nil
+  check("whole stack requires full buyout", P:BuyCost(stack, 1) == 500)
+  items[stack] = {50, 50, 11, 0, 0, 0, 0, 0, now - 100, 50, -10, 60, -1}
+  check("small whole lot can cost less than the lowest unit price stack", P:BuyCost(stack, 1) == 60)
+  items[mat] = {10000, 100000, 10, 0, 0, 1, 3, 0, now - 100, 10000, 1, 100000, 9}
+  C:Evaluate(recipe)
+  check("craft consumes price tiers", recipe.cost == 910000 and recipe.ahProfit == -435000, recipe.cost)
+  check("depth shortage blocks quote", not P:BuyCost(mat, 11))
+  local mixed, via, n = P:BuyCost(mat, 10, 20000)
+  check("AH plus vendor split", mixed == 190000 and via == "mixed" and n == 1)
+  G.db.shopping = { [mat] = 10 }
+  local shop = C:ShoppingRows()[1]
+  check("shopping uses depth and preserves highest tier", shop.total == 910000 and shop.maxUnit == 100000)
+  local data = {}
+  P:Diagnostics(mat, function(k, v) data[k] = v end)
+  check("observation and publication visible separately", data["Feed observation"] and data.Published and data["Price confidence"] == "Low")
+  local rows = { [mat] = {{ 20000, 1 }, { 90000, 9 }} }
+  P:StoreScan(rows, now - 50)
+  S.listings, S.listingsTime = rows, now - 50
+  check("new publication does not outrank fresher scan", P:Get(mat).src == "scan" and P:BuyCost(mat, 10) == 830000)
+  P:StoreScan({}, now - 20)
+  check("negative observation supersedes stale feed", not P:Get(mat) and G.db.prices[mat][4] == now - 20)
+  G.settings.source = "sync"
+  items[mat][4], items[mat][5] = 1, 5000
+  G.Vendor:LearnSell(mat, 15000)
+  GildedSyncData.vendorSell[mat] = 15000
+  check("explicit sync finds flip even with newer scan", #S:Flips() == 1 and S:Flips()[1][7] == 10000)
+  G.settings.source = "auto"
+  items[mat][9] = now - 10
+  check("restock clears absence", P:Get(mat).src == "sync")
+  local low, market = P.Stats({ { 10000, 1 }, { 100000, 4 } })
+  check("bargain leaves market intact", low == 10000 and market == 100000)
+  check("round half up", select(2, P.Stats({ { 12.5, 2 } })) == 13)
+  local d = G.Day() - 1
+  G.db.history[mat] = { [d - 1] = {1, 1}, [d - 2] = {1, 1} }
+  P:Observe(mat, 100, 100, 5, d * 86400 + 10)
+  P:Observe(mat, 50, 900, 4, d * 86400 + 10)
+  P:Observe(mat, 90, 110, 6, d * 86400 + 20)
+  check("duplicates and legacy excluded from mean", P:HistoryAvg(mat) == 105 and G.db.history[mat][d][8] == 2)
+  check("no mixed-model reference", select(2, P:Reference(mat)) == "market")
+  local function b36(n)
+    local chars, result = "0123456789abcdefghijklmnopqrstuvwxyz", ""
+    repeat local pos = n % 36 + 1; result = chars:sub(pos, pos) .. result; n = math.floor(n / 36) until n == 0
+    return result
+  end
+  GildedHistoryData = {houses = {[110] = {[mat] = b36(d) .. ".3c.2s.9." .. b36(d * 86400 + 15) .. ".3.a0"}}}
+  local day = P:Days(mat)[d]
+  check("history combines wider coverage with newer quantity", day[1] == 90 and day[2] == 120 and day[6] == 6, day[2])
+  S.EstimateSales({[mat] = {{100, 20}}}, {[mat] = {{99, 20}}}, 3600, now)
+  check("matched repricing is not a sale", G.db.sales[mat][1][2] == 0)
 end
 
 print(("%d passed, %d failed"):format(passed, failed))

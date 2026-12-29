@@ -71,8 +71,8 @@ local fromSync, fromSyncOf = nil, nil
 function N.Listings()
   local own, ownTime = G.Scanner:CurrentListings(), G.db.cheapTime or 0
   local named, s, house = downloaded()
-  local source = G.settings.source
-  if not named or (source == "scan" and next(own)) or (source ~= "sync" and next(own) and ownTime >= (s.time or 0)) then
+  local observed = named and (G.Prices:SnapshotTime(named) or s.time)
+  if not named or not G.Prices:PreferFeed(next(own) and ownTime, observed) then
     return own, "scan", ownTime
   end
   local of = tostring(s) .. tostring(house)
@@ -84,7 +84,7 @@ function N.Listings()
       fromSync[key] = l
     end
   end
-  return fromSync, "sync", s.time
+  return fromSync, "sync", observed
 end
 
 -- The download has codes, not names. Ask the game what each new code is called, using a few

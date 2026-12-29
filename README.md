@@ -59,6 +59,34 @@ house, and keeps 30 days (`history-us.json.gz` on the feed release). Gear with a
 picked, the app installs the last 7 days of those and 14 of everything else. `GildedSync/history-seed.json.gz`
 is the starting point: prices one player recorded in December 2026.
 
+## How to check a price
+
+Hover the row of stats in the item window or use `/gilded price <item link or ID>`.
+Compare the selected snapshot with the scan, feed observation and publication ages.
+The item window also shows live search results while the auction house is open.
+Diagnostics describe the stored data used by the calculators.
+
+- **Lowest** is the cheapest advertised unit. **Market** is the lower median by
+  quantity. One 1g listing alongside four 10g listings gives a 1g low and a 10g market.
+  Ties use the cheaper side. Thin markets and large postings can still skew this.
+- **History** uses the daily mean of distinct snapshot medians. For overlapping days
+  the source with more observations wins, then the later observation. Both lows count.
+  Model 2 history takes over per item as soon as it exists. Legacy history stays on the
+  chart. Expect fewer history-based deals until enough new days accumulate.
+- **Buying** uses the cheapest available quantities, then vendor supply when cheaper.
+  The feed includes up to 32 price levels or whole lots. Full scans have all listings
+  until logout, then up to eight. A legacy price alone quotes one unit. Insufficient
+  depth without a vendor leaves profit unknown. Verify live availability before buying.
+  Feed buyout stacks are indivisible. Replicate scans estimate by unit because they
+  do not reliably distinguish divisible commodity stock from whole lots.
+- **Crafts** use the lower of the current ask and established historical reference
+  before the cut. **Bags** use the historical reference when available. These are
+  valuations, not guaranteed sales. Vendor flips wait for a game-verified price.
+- **Est/day** counts likely removals. Matching replacements are discounted, but
+  cancellations, expirations and unrelated new postings can bias the result.
+  Short feed windows show only the count observed so far. The ledger keeps actual
+  personal transactions separate. Confidence describes price consistency only.
+
 Open the addon with `/gilded`, the coin button on the minimap, or the **Gilded** tab at the
 bottom of the auction house.
 
@@ -77,9 +105,8 @@ BoE            Random-name gear ("of the Bear", "of Healing") listed for less th
                afford to list it). "Price data" says how well the price is known,
                not whether it will sell: High needs 3 or more past days of that exact
                item at about the same price. The resell price is just under the
-               cheapest other copy, bargains included. Sold/day is an estimate:
-               how fast the piece sells with any suffix, shared out by copies
-               listed, plus real counts for the exact suffix as they build up. Values are
+               cheapest other copy, bargains included. Demand uses inferred
+               removals of the exact suffix after two hours of coverage. Values are
                estimates from asking prices. The Suffix button shows only the
                names you tick, such as "of the Tiger". Works from the download; a newer
                scan of your own wins. Click for the chart, Alt+click to buy.
@@ -143,9 +170,8 @@ Bags           What your bags are worth on the AH, to a vendor, and selling each
                item wherever it pays more. The same totals show when you hover the
                backpack button.
 
-Tooltips       AH lowest and market price, stack value, the 30-day average,
-               vendor price, a "flip!" hint when it's listed below vendor, and
-               mat cost for things you can craft.
+Tooltips       Selected AH price, stack value, estimated sales, vendor price
+               and material cost for things you can craft.
 
 Search         Shift+click any item in Gilded to put its name in the auction
                house's search box, then press Enter. It opens the Buy tab and
