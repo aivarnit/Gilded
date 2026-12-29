@@ -294,50 +294,66 @@ end
 -- Returns a list of { itemID, qty, cheapestAH, vendor, profit, src, cost } sorted by profit.
 -- Uses every listing from your latest in-game scan; falls back to Gilded Sync's
 -- precomputed flip counts when you haven't scanned this session.
+-- Also returns how many downloaded flips were left out because their vendor price is out of date.
+local asked = {} -- [itemID] = true: vendor price requested from the game this session
 function S:Flips()
   local out, minProfit = {}, G.settings.minFlipProfit or 0
-  local seen = {}
-  -- listings: this session's full scan, or the cheapest listings saved from the last one
+  local outdated, unknown = 0, {}
+  local function verify(id)
+    id = G.BaseID(id)
+    local price = G.Vendor:Verified(id)
+    if not price and not asked[id] then
+      asked[id] = true
+      unknown[#unknown + 1] = id
+    end
+    return price
+  end
   local source = self:CurrentListings()
-  local useScan = next(source) ~= nil
-  local sync = _G.GildedSyncData
-  local syncFresher = sync and sync.time and sync.time > (G.db.cheapTime or 0) and G.Prices:ActiveHouse()
-  local scanTime = next(self.listings) and G.db.lastScan or (G.db.cheapTime or 0)
-  syncFresher = syncFresher and sync.time > scanTime
-  if useScan and not (G.settings.source == "sync" or (G.settings.source == "auto" and syncFresher)) then
-    for itemID, listings in pairs(source) do
-      G.Breathe()
-      local vendor = G.db.vendorSell[itemID] or G.Vendor:Sell(itemID, true)
-      if vendor and vendor > 0 and not S:IsFlipHidden(itemID) then
-        local qty, profit, cheapest, cost = 0, 0, nil, 0
+  local scanTime = next(self.listings) and self.listingsTime or G.db.cheapTime
+  local sync, house = _G.GildedSyncData, G.Prices:ActiveHouse()
+  local items = house and sync.houses[house].items or {}
+  local function useFeed(id)
+    local ft = items[id] and G.Prices:FeedTime(items[id]) or G.Prices:SnapshotTime(items)
+    return G.Prices:PreferFeed(scanTime, ft)
+  end
+  for itemID, listings in pairs(source) do
+    G.Breathe()
+    if not useFeed(itemID) and not S:IsFlipHidden(itemID) then
+      local cached = G.db.vendorSell[G.BaseID(itemID)]
+      local vendor = (not cached or listings[1][1] < cached) and verify(itemID)
+      if vendor and vendor > 0 then
+        local qty, cost = 0, 0
         cheapestFirst(listings)
-        for j = 1, #listings do
-          local unit, n = listings[j][1], listings[j][2]
-          if unit >= vendor then break end
-          qty = qty + n
-          profit = profit + (vendor - unit) * n
-          cost = cost + unit * n
-          cheapest = cheapest or unit
+        for _, l in ipairs(listings) do
+          if l[1] >= vendor then break end
+          qty, cost = qty + l[2], cost + l[1] * l[2]
         end
+        local profit = qty * vendor - cost
         if qty > 0 and profit >= minProfit then
-          out[#out + 1] = { itemID, qty, cheapest, vendor, profit, "scan", cost }
-          seen[itemID] = true
+          out[#out + 1] = { itemID, qty, listings[1][1], vendor, profit, "scan", cost }
         end
       end
     end
-  elseif syncFresher then
-    local items = sync.houses[G.Prices:ActiveHouse()].items
-    for itemID, row in pairs(items) do
-      G.Breathe()
-      local fq, fp = row[4], row[5]
-      local vendor = G.Vendor:Sell(itemID)
-      if fq and fq > 0 and fp and fp >= minProfit and vendor and not S:IsFlipHidden(itemID) then
+  end
+  for itemID, row in pairs(items) do
+    G.Breathe()
+    local fq, fp = row[4], row[5]
+    if fq and fq > 0 and fp and fp >= minProfit and useFeed(itemID) and not S:IsFlipHidden(itemID) then
+      local vendor = verify(itemID)
+      local feedVendor = sync.vendorSell and sync.vendorSell[itemID]
+      if not vendor then
+        -- Waiting for item data. Never report provisional profit.
+      elseif (feedVendor and feedVendor ~= vendor) or row[1] <= 0 or row[1] >= vendor
+          or fq > row[3] or vendor * fq - fp < fq * row[1] then
+        outdated = outdated + 1
+      else
         out[#out + 1] = { itemID, fq, row[1], vendor, fp, "sync", vendor * fq - fp }
       end
     end
   end
+  G.QueueItemLoads(unknown, true)
   table.sort(out, function(a, b) return a[5] > b[5] end)
-  return out
+  return out, outdated
 end
 
 -- ---------------------------------------------------------------- vendor flip hide list
@@ -421,6 +437,14 @@ function S:AHFlips()
   for itemID, listings in pairs(self:CurrentListings()) do
     G.Breathe()
     local usual, refSrc, histDays, swing = G.Prices:Reference(itemID)
+    local current = G.Prices:Get(itemID)
+    if current and current.src == "sync" then
+      -- Never offer a disappeared scan bargain against a newer feed.
+      if current.min ~= math.floor(listings[1][1]) then usual = nil end
+      listings = G.Prices:Depth(itemID, current)
+    elseif not current and (G.db.prices[itemID] or G.Prices:SyncRow(itemID)) then
+      usual = nil
+    end
     if usual and usual > 0 then
       cheapestFirst(listings)
       local maxBuy = usual * (1 - disc)
@@ -484,7 +508,7 @@ end
 
 -- Per item and price, how many units disappeared between two scans. A stack that shrank
 -- at the same price was partly bought. Counts expired auctions too (scans can't tell), so
--- it's an estimate; the live feed uses auction ids and is exact.
+-- it's an estimate; even the feed cannot distinguish every cancellation.
 -- bought = { [itemID] = gear you bought yourself since the last scan }: not other people's demand.
 S.bought = {}
 function S.EstimateSales(prev, cur, dt, now, bought)
@@ -496,10 +520,16 @@ function S.EstimateSales(prev, cur, dt, now, bought)
     local before, after = {}, {}
     for _, l in ipairs(old) do local k = math.floor(l[1] * 100 + 0.5); before[k] = (before[k] or 0) + l[2] end
     for _, l in ipairs(cur[itemID] or {}) do local k = math.floor(l[1] * 100 + 0.5); after[k] = (after[k] or 0) + l[2] end
-    local sold = 0
+    local sold, replacements = 0, {}
+    for k, q in pairs(after) do
+      local added = q - (before[k] or 0)
+      if added > 0 then replacements[added] = (replacements[added] or 0) + 1 end
+    end
     for k, q in pairs(before) do
       local gone = q - (after[k] or 0)
-      if gone > 0 then sold = sold + gone end
+      if gone > 0 and (replacements[gone] or 0) > 0 then
+        replacements[gone] = replacements[gone] - 1
+      elseif gone > 0 then sold = sold + gone end
     end
     sold = math.max(0, sold - (bought and bought[itemID] or 0))
     local list = sales[itemID]

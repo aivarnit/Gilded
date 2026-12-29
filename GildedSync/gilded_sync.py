@@ -14,6 +14,9 @@ Usage:
   python gilded_sync.py --refresh-static   re-download vendor prices and recipes
 """
 import argparse
+from collections import Counter
+from email.utils import parsedate_to_datetime
+import math
 import base64
 import json
 import os
@@ -165,28 +168,16 @@ def save_json(name, data):
 
 # --------------------------------------------------------------------------- pricing
 def stats(listings):
-    """Same math as the addon: min, market (cheapest 25%, outliers removed), quantity."""
+    """Model 2, mirrored in Prices.lua: lower quantity-weighted median."""
     if not listings:
         return None
     listings.sort(key=lambda x: x[0])
     total = sum(q for _, q in listings)
-    want = max(1, -(-total * 25 // 100))
-
-    def avg_up_to(limit):
-        n = s = 0
-        for unit, qty in listings:
-            if limit is not None and unit > limit:
-                break
-            take = min(qty, want - n)
-            if take <= 0:
-                break
-            n += take
-            s += unit * take
-        return s / n if n else None
-
-    avg = avg_up_to(None)
-    market = avg_up_to(avg * 1.5) or avg
-    return int(listings[0][0]), int(round(market)), total
+    remaining = (total + 1) // 2
+    for unit, qty in listings:
+        remaining -= qty
+        if remaining <= 0:
+            return max(1, int(listings[0][0])), max(1, math.floor(unit + 0.5)), total
 
 
 # Random-enchantment items ("...of the Bear") share one item ID but sell for very different
@@ -331,12 +322,18 @@ def update_sales(key, auctions, now=None):
     if prev and prev_t and 300 <= now - prev_t <= 24 * 3600:
         dt = now - prev_t
         sold = {}
+        # A replacement of the same item and stack size may be a cancel/repost.
+        # Consume each replacement at most once. Partial fills remain distinct.
+        replacements = Counter((a[0], a[1]) for aid, a in auctions.items() if aid not in prev)
         for aid, (item, qty, tl) in prev.items():
             cur = auctions.get(aid)
             if cur is None:
                 # Only count it as sold if it couldn't simply have expired in the time since
                 # we last saw it: each band's shortest possible time left must exceed the gap.
                 if MIN_TIME_LEFT.get(tl, 0) <= dt:
+                    continue
+                if replacements[item, qty]:
+                    replacements[item, qty] -= 1
                     continue
                 sold[item] = sold.get(item, 0) + qty
             elif cur[1] < qty:
@@ -376,10 +373,16 @@ def sales_for(key, auctions):
 # --------------------------------------------------------------------------- static data
 def fetch_vendor_prices(api, item_ids, refresh):
     cache = {} if refresh else load_json("items-forever.json", {})
+    # Refresh a bounded batch each run, prioritizing items reported in PR 27.
+    checked = load_json("vendor-checked.json", {})
+    now = int(time.time())
+    priority = {273130, 273131, 273125, 273128, 273127, 273129}
     todo = [i for i in item_ids if str(i) not in cache]
+    stale = [i for i in item_ids if str(i) in cache and now - checked.get(str(i), 0) >= 7 * 86400]
+    todo.extend(sorted(stale, key=lambda i: (i not in priority, checked.get(str(i), 0)))[:200])
     if not todo:
         return cache
-    log(f"Looking up vendor prices for {len(todo)} new items (one time, cached afterwards)...")
+    log(f"Looking up vendor prices for {len(todo)} new or stale items...")
 
     def one(item_id):
         data, _, status = api.get(f"/data/wow/item/{item_id}", "static")
@@ -392,11 +395,13 @@ def fetch_vendor_prices(api, item_ids, refresh):
         for item_id, sell in pool.map(one, todo):
             if sell != "retry":
                 cache[str(item_id)] = sell
+                checked[str(item_id)] = now
             done += 1
             if done % 500 == 0:
                 log(f"  {done}/{len(todo)}")
                 save_json("items-forever.json", cache)
     save_json("items-forever.json", cache)
+    save_json("vendor-checked.json", checked)
     return cache
 
 
@@ -515,20 +520,20 @@ def b36(n):
 
 
 def unpack_days(text):
-    """{day: [market, low, listed]}"""
+    """Day -> market, low, listed [, last observation, samples, market sum]."""
     out = {}
     for part in (text or "").split(";"):
         f = part.split(".")
-        if len(f) == 4:
+        if len(f) in (4, 7):
             market = int(f[1], 36)
-            out[int(f[0], 36)] = [market, int(f[2], 36) if f[2] else market, int(f[3], 36)]
+            out[int(f[0], 36)] = [market, int(f[2], 36) if f[2] else market, int(f[3], 36)] + [int(x, 36) for x in f[4:]]
     return out
 
 
 def pack_days(days, keep=None):
     order = sorted(days)[-keep:] if keep else sorted(days)
     return ";".join(f"{b36(d)}.{b36(days[d][0])}.{'' if days[d][1] == days[d][0] else b36(days[d][1])}.{b36(days[d][2])}"
-                    for d in order)
+                    + "".join("." + b36(n) for n in days[d][3:]) for d in order)
 
 
 def read_gz(path):
@@ -607,7 +612,7 @@ def load_history(region):
 
 
 def add_to_history(merged, feed):
-    """Put a feed's prices into its day: lowest low, latest market price and listed count."""
+    """Put a feed's prices into its day: lowest low, mean market and latest listed count."""
     today = feed["time"] // 86400
     for hid, h in feed["houses"].items():
         items = merged.setdefault(hid, {})
@@ -615,8 +620,18 @@ def add_to_history(merged, feed):
             if row[0] <= 0:
                 continue  # sold out: no price today
             days = items.setdefault(item_id, {})
-            low = min(row[0], days[today][1]) if today in days else row[0]
-            days[today] = [row[1], low, row[2]]
+            observed = row[8] if len(row) >= 9 else feed["time"]
+            day = observed // 86400
+            old = days.get(day)
+            if old and len(old) == 6 and observed <= old[3]:
+                continue
+            low = min(row[0], old[1]) if old else row[0]
+            # Preserve the exact sum so repeated rounding cannot bias the daily mean.
+            # Four-field legacy points stay chartable but never enter the new mean.
+            count = old[4] if old and len(old) == 6 else 0
+            total = (old[5] if count else 0) + row[1]
+            days[day] = [(total + (count + 1) // 2) // (count + 1), low, row[2],
+                         observed, count + 1, total]
     for items in merged.values():
         for item_id in list(items):
             items[item_id] = {d: v for d, v in items[item_id].items() if today - HISTORY_DAYS < d <= today}
@@ -773,13 +788,16 @@ def collect_houses(api, ruleset, wanted="all", use_state=False):
     if wanted != "all":
         wanted_ids = {int(x) for x in wanted}
         houses = [h for h in houses if h[0] in wanted_ids]
-    state = load_json("state.json", {}) if use_state else {}
+    state = load_json("state-v2.json", {}) if use_state else {}
     changed = False
     raw = {}
     collect_houses.last_modified = {}
+    collect_houses.details = {}
     for hid, name, link in houses:
         listings = {}
         auctions = {}
+        details = collect_houses.details[hid] = {}
+        endpoint_times = []
         fresh = True
         any_data = False
         statuses = []
@@ -800,23 +818,42 @@ def collect_houses(api, ruleset, wanted="all", use_state=False):
             statuses.append(status)
             if lm:
                 collect_houses.last_modified[f"{hid}{suffix}"] = lm
+            try:
+                observed = min(int(time.time()), int(parsedate_to_datetime(lm).timestamp()))
+            except (ValueError, TypeError, AttributeError, OverflowError):
+                observed = int(time.time())
             if status == 304 and prev:
+                observed = prev.get("observed", observed)
+                endpoint_times.append(observed)
+                cached_whole = set(prev.get("whole", []))
+                for k in prev.get("listings", {}):
+                    details[int(k)] = (observed, base_id(k) in cached_whole)
                 for item_id, ls in prev.get("listings", {}).items():
                     listings.setdefault(int(item_id), []).extend(tuple(x) for x in ls)
                 any_data = any_data or bool(prev.get("listings"))
                 fresh = False
                 continue
             if payload is None:
+                if status not in (404, 405):
+                    raise RuntimeError(f"House {hid}{suffix} incomplete (HTTP {status}), keeping previous feed")
                 continue
             part = {}
             collect_listings(payload, part, auctions)
+            endpoint_times.append(observed)
+            whole = {a["item"]["id"] for a in payload.get("auctions", [])
+                     if a.get("buyout") and not a.get("unit_price") and a.get("quantity", 1) > 1
+                     and (a.get("item") or {}).get("id")}
+            for k in part:
+                old_time, old_whole = details.get(k, (observed, False))
+                details[k] = (min(old_time, observed), old_whole or base_id(k) in whole)
             if use_state:
-                state[key] = {"lm": lm, "listings": {str(k): v for k, v in part.items()}}
+                state[key] = {"lm": lm, "observed": observed, "whole": sorted(whole), "listings": {str(k): v for k, v in part.items()}}
             for item_id, ls in part.items():
                 listings.setdefault(item_id, []).extend(ls)
             any_data = any_data or bool(part)
             changed = True
         if any_data:
+            details[None] = (min(endpoint_times), False)
             raw[hid] = (name, listings, auctions if fresh else None)
         log(f"House {hid} {name}: {sum(len(v) for k, v in listings.items() if not is_named(k))} listings, "
             f"{sum(not is_named(k) for k in listings)} items, {sum(is_named(k) for k in listings)} named pieces"
@@ -824,7 +861,7 @@ def collect_houses(api, ruleset, wanted="all", use_state=False):
     if item_fields:
         log("Item fields from Blizzard: " + ", ".join(f"{k} ({n})" for k, n in sorted(item_fields.items())))
     if use_state and changed:
-        save_json("state.json", state)
+        save_json("state-v2.json", state)
     return raw, changed
 
 
@@ -851,6 +888,29 @@ def static_data(api, raw, cfg, refresh_static):
     return recipes, vendor, used
 
 
+def price_rows(hid, listings, vendor, sales):
+    """Keep columns 1-8 stable for the desktop app. Column 9 identifies
+    model 2 and the source snapshot. Then up to 32 price/quantity pairs.
+    Negative quantities indicate indivisible lots. Never extrapolate the tail."""
+    details = collect_houses.details[hid]
+    items = summarize(listings, vendor, sales[:2])
+    named = summarize_named(listings, sales)
+    for table in (items, named):
+        for key, row in table.items():
+            observed, whole = details.get(key, details[None])
+            values = list(row) + [0] * (8 - len(row)) + [observed]
+            if row[2] > 1:
+                for price, qty in listings[key]:  # sorted by stats
+                    if not whole and len(values) > 9 and values[-2] == price:
+                        values[-1] += qty
+                    elif len(values) < 9 + 2 * 32:
+                        values.extend((price, -qty if whole else qty))
+                    else:
+                        break
+            table[key] = values
+    return items, named
+
+
 def build_feed(api, cfg, out_path, refresh_static=False):
     """Shared feed for the Gilded desktop app: one gzipped JSON file per region."""
     import gzip
@@ -860,7 +920,7 @@ def build_feed(api, cfg, out_path, refresh_static=False):
     # about hourly. Publish only when the data actually changed, so sales aren't diluted by
     # repeated snapshots of the same data.
     stamps = dict(collect_houses.last_modified)
-    stamp_file = f"feed-lastmod-forever-{cfg['region']}.json"
+    stamp_file = f"feed-lastmod-v2-forever-{cfg['region']}.json"
     if raw and stamps and stamps == load_json(stamp_file, None) and not refresh_static:
         log("Blizzard hasn't published new auction data since the last feed; nothing to do.")
         return False
@@ -879,8 +939,9 @@ def build_feed(api, cfg, out_path, refresh_static=False):
     for hid, (name, listings, auctions) in raw.items():
         sales = sales_for(f"{cfg['region']}-{hid}", auctions)
         since = min(since or sales[2], sales[2])
-        feed["houses"][str(hid)] = {"name": name, "items": {str(k): list(v) for k, v in summarize(listings, vendor, sales[:2]).items()},
-                                    "named": {str(k): list(v) for k, v in summarize_named(listings, sales).items()}}
+        items, named = price_rows(hid, listings, vendor, sales)
+        feed["houses"][str(hid)] = {"name": name, "items": {str(k): v for k, v in items.items()},
+                                    "named": {str(k): v for k, v in named.items()}}
     feed["salesSince"] = since
     feed["namedSince"] = named_since(cfg["region"], since)
     if not feed["houses"]:
@@ -918,7 +979,8 @@ def sync_once(api, cfg, refresh_static=False):
     for hid, (name, listings, auctions) in raw.items():
         sales = sales_for(f"{cfg['region']}-{hid}", auctions)
         since = min(since or sales[2], sales[2])
-        houses_out[hid] = {"name": name, "items": summarize(listings, vendor, sales[:2]), "named": summarize_named(listings, sales)}
+        items, named = price_rows(hid, listings, vendor, sales)
+        houses_out[hid] = {"name": name, "items": items, "named": named}
     out_path = os.path.join(out_dir, "SyncData.lua")
     write_lua(out_path, ruleset, ruleset_name(api, ruleset), houses_out, vendor, recipes, used, since,
               named_since=named_since(cfg["region"], since))

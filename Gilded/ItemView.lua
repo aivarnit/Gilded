@@ -133,6 +133,17 @@ function IV:BuildPage(page)
   self.stats, self.statLabels = {}, {}
   local names = { "Usual price", "Lowest listing", "Sold / day", "Listed", "30-day high", "Vendor" }
   self.strip = strip
+  strip:EnableMouse(true)
+  strip:SetScript("OnEnter", function()
+    if not self.itemID then return end
+    GameTooltip:SetOwner(strip, "ANCHOR_RIGHT")
+    GameTooltip:AddLine("Gilded price diagnostics (stored snapshots)", 1, 0.82, 0)
+    G.Prices:Diagnostics(self.itemID, function(k, v)
+      GameTooltip:AddDoubleLine(k, v, 1, 1, 1, 1, 1, 1)
+    end)
+    GameTooltip:Show()
+  end)
+  strip:SetScript("OnLeave", function() GameTooltip:Hide() end)
   for i, n in ipairs(names) do
     local cell = CreateFrame("Frame", nil, strip)
     cell:SetPoint("TOP"); cell:SetPoint("BOTTOM")
@@ -287,7 +298,7 @@ function IV:Refresh()
   self.icon:SetTexture(G.ItemIcon(id))
   self.nameText:SetText(name)
 
-  local p = G.Prices:Get(id)
+  local p = G.Prices:Get(id, true)
   local cur = p and (p.min or p.market)
   local curSrc, curT = p and p.src, p and p.t
   -- the freshest lowest price: live listings, then your scan's listings, then stored prices
@@ -300,28 +311,23 @@ function IV:Refresh()
     return m
   end
   local market = p and p.market
-  -- market price = average of the cheapest quarter of listings, so one odd cheap listing
-  -- doesn't decide the price (G.Prices.Stats)
+  -- Compute the same weighted median as the feed.
   local function marketOf(rows, uf, qf)
     local copy = {}
     for _, r in ipairs(rows or {}) do copy[#copy + 1] = { r[uf], r[qf] or 1 } end
     local _, m = G.Prices.Stats(copy)
     return m
   end
-  if self.live and self.live.rows and #self.live.rows > 0 then
+  local listed = p and p.qty
+  if self.live and self.live.rows then
     cur, curSrc, curT = cheapest(self.live.rows, "unit"), "live", self.live.t
-    market = marketOf(self.live.rows, "unit", "qty") or market
-  else
-    local L = G.Scanner:ListingsOf(id)
-    local c = cheapest(L)
-    if c and (not cur or (G.Scanner.listingsTime or G.db.cheapTime or 0) >= (curT or 0)) then
-      cur, curSrc, curT = c, "scan", G.Scanner.listingsTime or G.db.cheapTime
-      if next(G.Scanner.listings) then market = marketOf(L, 1, 2) or market end
-    end
+    market = marketOf(self.live.rows, "unit", "qty")
+    listed = 0
+    for _, r in ipairs(self.live.rows) do listed = listed + (r.qty or 1) end
   end
   self.market, self.lowest = market, cur
-  local listed = p and p.qty
   local usual, refSrc, histDays = G.Prices:Reference(id)
+  usual = usual or market
   self.usual = usual
   local candles = G.Prices:Candles(id, 30)
   local high30
@@ -345,7 +351,7 @@ function IV:Refresh()
   local vals = {
     usual and (G.MoneyShort(usual) .. (refSrc == "history" and "" or GRAY .. " *|r")) or (GRAY .. "-|r"),
     cur and G.MoneyShort(cur) or (GRAY .. "-|r"),
-    sales and ((sales.src ~= "feed" and "~" or "") .. G.Prices.FmtCount(sales.perDay)) or (GRAY .. "not known|r"),
+    sales and ("~" .. G.Prices.FmtCount(sales.perDay)) or (GRAY .. "not known|r"),
     listed and G.Commas(listed) or (GRAY .. "-|r"),
     high30 and G.MoneyShort(high30) or (GRAY .. "-|r"),
     (vendor and vendor > 0) and G.MoneyShort(vendor) or (GRAY .. "-|r"),
@@ -385,7 +391,7 @@ function IV:DrawChart(candles, cur, usual, market)
   local plotH = h - TOP - BOTTOM
   local today = G.Day()
 
-  -- line: each day's market price (average of the cheap end), ending at today's market price.
+  -- line: each day's market price (daily mean of snapshot medians), ending at today's market price.
   -- candles: each day's lowest listing, ending at the current lowest listing.
   if not candleMode then cur = market or cur end
   local pts = {}
@@ -674,7 +680,7 @@ end
 G:On("COMMODITY_SEARCH_RESULTS_UPDATED", function(itemID)
   if IV:IsShown() and itemID == IV.itemID then
     local ok, rows = pcall(readCommodity, itemID)
-    if ok and rows then IV:SetLive(rows) end
+    if ok then IV:SetLive(rows or {}) end
   end
 end)
 local function onItemResults(itemKey)
@@ -688,7 +694,11 @@ local function onItemResults(itemKey)
         ok, rows = pcall(readItems, itemKey, key)
       end
     end
-    if not ok or not rows then return end
+    if not ok then return end
+    if not rows then
+      if C_AuctionHouse.HasFullItemSearchResults and C_AuctionHouse.HasFullItemSearchResults(itemKey) then IV:SetLive({}) end
+      return
+    end
     if #rows > 0 or G.Suffix(IV.itemID) == 0 then IV:SetLive(rows)
     elseif (itemKey.itemSuffix or 0) == 0 then G.MoreResults(itemKey) end
   end
@@ -702,11 +712,12 @@ function IV:RefreshListings()
     rows, src = self.live.rows, GREEN .. "live from the auction house|r"
   else
     rows = {}
-    local listings = G.Scanner:ListingsOf(self.itemID)
+    local price = G.Prices:Get(self.itemID, true)
+    local listings = price and G.Prices:Depth(self.itemID, price)
     for _, l in ipairs(listings or {}) do rows[#rows + 1] = { unit = l[1], qty = l[2] } end
     local full = next(G.Scanner.listings) ~= nil
-    local t = full and G.Scanner.listingsTime or G.db.cheapTime
-    src = GRAY .. (#rows > 0 and ("from your scan " .. G.Ago(t) .. (full and "" or ", cheapest 8 only"))
+    local t = price and price.t
+    src = GRAY .. (#rows > 0 and (price.src == "sync" and ("downloaded snapshot " .. G.Ago(t) .. ", limited depth") or ("from your scan " .. G.Ago(t) .. (full and "" or ", cheapest 8 only")))
       or (G.Scanner.ahOpen and "" or "open the auction house to see live listings"))
       .. (self.loadingLive and "  (loading live listings...)" or "") .. "|r"
   end

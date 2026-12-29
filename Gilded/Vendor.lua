@@ -4,8 +4,14 @@ G = G or _G.Gilded
 local V = {}
 G.Vendor = V
 
+-- A SavedVariables price can predate a hotfix. Only the game can verify
+-- vendor profit, so recheck flip candidates once per session.
+local verified = {}
+function V:Verified(id) return verified[G.BaseID(id)] end
 function V:LearnSell(itemID, copper)
-  if itemID and copper and copper >= 0 then G.db.vendorSell[itemID] = copper end
+  if itemID and copper and copper >= 0 then
+    G.db.vendorSell[itemID], verified[itemID] = copper, copper
+  end
 end
 
 -- Copper a vendor pays for ONE of this item, or nil if unknown (item not loaded yet).
@@ -184,6 +190,10 @@ function V:BuyShoppingList()
     local want = itemID and G.db.shopping[itemID]
     if want and want > 0 then
       local need = want - G.CountOwned(itemID)
+      if need > 0 then
+        local _, _, ahQty = G.Crafting:ReagentCost(itemID, need)
+        need = need - (ahQty or 0)
+      end
       if need > 0 then
         local maxStack = (GetMerchantItemMaxStack and GetMerchantItemMaxStack(i)) or 20
         while need > 0 do

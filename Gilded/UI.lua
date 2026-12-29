@@ -658,7 +658,7 @@ function UI:BuildSearchPage(page)
     { title = "Lowest", width = 90, align = "RIGHT", text = function(r) return r.min and G.MoneyShort(r.min) or GRAY .. "-|r" end, sort = function(r) return r.min end },
     { title = "Market", width = 90, align = "RIGHT", text = function(r) return r.market and G.MoneyShort(r.market) or GRAY .. "-|r" end, sort = function(r) return r.market end },
     { title = "Listed", width = 55, align = "RIGHT", text = function(r) return r.qty and G.Commas(r.qty) or GRAY .. "-|r" end, sort = function(r) return r.qty end },
-    { title = "Sold/day", width = 65, align = "RIGHT", text = function(r) return r.perDay and G.Prices.FmtCount(r.perDay) or GRAY .. "-|r" end, sort = function(r) return r.perDay end },
+    { title = "Est/day", width = 65, align = "RIGHT", text = function(r) return r.perDay and G.Prices.FmtCount(r.perDay) or GRAY .. "-|r" end, sort = function(r) return r.perDay end },
     { title = "Vendor", width = 80, align = "RIGHT", text = function(r) return (r.vendor and r.vendor > 0) and G.MoneyShort(r.vendor) or GRAY .. "-|r" end, sort = function(r) return r.vendor end },
     { title = "Updated", width = 70, align = "RIGHT", text = function(r) return GRAY .. ago(r) .. "|r" end, sort = function(r) return r.t end },
   }, function(r) G.ItemView:Open(r.itemID, { source = "search" }) end, function(r, tt)
@@ -908,7 +908,7 @@ UI.builders.flips = function(page)
         if not x then return GRAY .. "-|r" end
         local pct = math.floor(x * 100 + 0.5)
         return (pct >= 20 and GREEN or (pct >= 5 and "|cffffd100" or GRAY)) .. pct .. "%|r" end, sort = roi },
-    { title = "Sold/day", width = 52, align = "RIGHT", text = function(r) local p = G.Prices:Get(r[1]); return (G.Prices:SalesCell(r[1], p and p.qty)) end,
+    { title = "Est/day", width = 52, align = "RIGHT", text = function(r) local p = G.Prices:Get(r[1]); return (G.Prices:SalesCell(r[1], p and p.qty)) end,
       sort = function(r) return select(2, G.Prices:SalesCell(r[1], 0)) end },
   }, function(r, mouse)
     if mouse == "RightButton" then
@@ -951,11 +951,11 @@ UI.builders.flips = function(page)
     local s = _G.GildedSyncData
     if s and s.time then
       local h = G.Prices:ActiveHouse()
-      parts[#parts + 1] = "Sync: " .. G.Ago(s.time) .. (h and (", " .. G.Prices:HouseName(h)) or (RED .. " (" .. (G.Prices:HouseProblem() or "?") .. ")|r" .. GRAY))
+      parts[#parts + 1] = "Published: " .. G.Ago(s.time) .. (h and (", " .. G.Prices:HouseName(h)) or (RED .. " (" .. (G.Prices:HouseProblem() or "?") .. ")|r" .. GRAY))
     end
     status:SetText(GRAY .. table.concat(parts, "   ") .. "|r")
   end
-  local work = Worker(page, "flips", function() return G.Scanner:Flips() end, function(flips)
+  local work = Worker(page, "flips", function() return G.Scanner:Flips() end, function(flips, outdated)
     local S = G.Scanner
     local total, need = 0, 0
     for _, r in ipairs(flips) do total = total + r[5]; need = need + (r[7] or 0) end
@@ -964,6 +964,9 @@ UI.builders.flips = function(page)
     if left > 0 then note = GRAY .. ("  (checking vendor prices: %d items left, list grows as they load)"):format(left) .. "|r" end
     if left == 0 and not next(S.listings) and not (G.db.cheap and next(G.db.cheap)) and not (_G.GildedSyncData and G.Prices:ActiveHouse()) then
       note = GRAY .. "  (flips need a scan this session, or Gilded Sync data)|r"
+    end
+    if (outdated or 0) > 0 then
+      note = note .. GRAY .. ("  (%d left out: downloaded vendor price is out of date)"):format(outdated) .. "|r"
     end
     summary:SetText(("%d items below vendor price: spend %s, vendor them for %s profit.%s")
       :format(#flips, G.Money(need, true), GREEN .. G.Money(total, true) .. "|r", note))
@@ -1250,7 +1253,7 @@ UI.builders.names = function(page)
     { title = "Return", width = 56, align = "RIGHT", text = function(r) return (r.miss.profit and RED or GREEN) .. pct(r.ret) .. "|r" end, sort = function(r) return r.ret end },
     { title = "Price data", width = 72, align = "RIGHT", text = function(r)
         return (r.miss.conf and RED or (r.conf == 3 and GREEN or (r.conf == 2 and "|cffffd100" or GRAY))) .. G.Names.CONF_LABEL[r.conf] .. "|r" end, sort = function(r) return r.conf end },
-    { title = "Sold/day", width = 56, align = "RIGHT", text = function(r)
+    { title = "Est/day", width = 56, align = "RIGHT", text = function(r)
         if not r.sold then return (r.miss.nosales and RED or GRAY) .. "?|r" end
         return (G.Prices:SalesCell(r.key, r.listed)) end, sort = function(r) return r.sold end },
   }, function(r)
@@ -1385,14 +1388,14 @@ UI.builders.craft = function(page)
     { title = "Sell to", width = 50, text = function(r) return r.via or "" end },
     { title = "Listed", width = 44, align = "RIGHT", text = function(r) local p = G.Prices:Get(r.out); return p and p.qty or GRAY .. "-|r" end,
       sort = function(r) local p = G.Prices:Get(r.out); return p and p.qty end },
-    { title = "Sold/day", width = 54, align = "RIGHT", text = function(r) local p = G.Prices:Get(r.out); return (G.Prices:SalesCell(r.out, p and p.qty)) end,
+    { title = "Est/day", width = 54, align = "RIGHT", text = function(r) local p = G.Prices:Get(r.out); return (G.Prices:SalesCell(r.out, p and p.qty)) end,
       sort = function(r) return select(2, G.Prices:SalesCell(r.out, 0)) end },
   }, nil, function(r, tt)
     tt:AddLine(r.name or "?", 1, 0.82, 0)
     if r.outQty and r.outQty ~= 1 then tt:AddLine(("Makes about %.1f"):format(r.outQty), 1, 1, 1) end
     for itemID, qty in pairs(r.reagents) do
-      local unit, src = G.Crafting:ReagentCost(itemID)
-      tt:AddDoubleLine(qty .. "x " .. G.ItemName(itemID), unit and (G.Money(unit * qty) .. GRAY .. " (" .. src .. ")|r") or (RED .. "no price|r"), 1, 1, 1, 1, 1, 1)
+      local unit, src = G.Crafting:ReagentCost(itemID, qty)
+      tt:AddDoubleLine(qty .. "x " .. G.ItemName(itemID), unit and (G.Money(unit) .. GRAY .. " (" .. src .. ")|r") or (RED .. "no price|r"), 1, 1, 1, 1, 1, 1)
     end
     if r.ahProfit then tt:AddDoubleLine("Profit selling on AH", colorMoney(r.ahProfit), 1, 1, 1, 1, 1, 1) end
     if r.vendorProfit then tt:AddDoubleLine("Profit selling to vendor", colorMoney(r.vendorProfit), 1, 1, 1, 1, 1, 1) end
@@ -1443,13 +1446,15 @@ UI.builders.shop = function(page)
     { title = "Have", width = 50, align = "RIGHT", text = function(r) return r.have end, sort = function(r) return r.have end },
     { title = "Each", width = 90, align = "RIGHT", text = function(r) return G.MoneyShort(r.unit) end, sort = function(r) return r.unit end },
     { title = "Total", width = 100, align = "RIGHT", text = function(r) return G.MoneyShort(r.total) end, sort = function(r) return r.total end },
-    { title = "Buy from", width = 70, text = function(r) return r.src == "vendor" and GOLD .. "Vendor|r" or (r.src == "ah" and "AH" or GRAY .. "?|r") end },
+    { title = "Buy from", width = 70, text = function(r) return r.src == "vendor" and GOLD .. "Vendor|r" or (r.src == "ah" and "AH" or r.src == "mixed" and "Both" or GRAY .. "?|r") end },
   }, function(r, mouse)
     if mouse == "RightButton" then G.db.shopping[r.itemID] = nil; G:Fire("SHOPPING_UPDATED") return end
     if r.need <= 0 then return end
     if r.src == "vendor" then G:Print("cheapest at a vendor: open one and click \"Buy vendor mats here\".") return end
-    local cap = r.unit and math.floor(r.unit * (1 + (G.settings.buyTolerance or 0.1))) + 1 or nil
-    G.Buyer:Start(r.itemID, { maxUnit = cap, qty = r.need, reason = "shop" })
+    if not r.maxUnit then G:Print("Insufficient price data. Scan the auction house before buying.") return end
+    local factor = 1 + (G.settings.buyTolerance or 0.1)
+    G.Buyer:Start(r.itemID, { maxUnit = math.floor(r.maxUnit * factor) + 1, qty = r.ahQty,
+      maxTotal = math.floor(r.ahCost * factor), reason = "shop" })
   end)
   list:SetPoint("TOPLEFT", 0, -50)
   list:SetPoint("BOTTOMRIGHT", 0, 0)
@@ -1457,10 +1462,12 @@ UI.builders.shop = function(page)
   function page:Refresh()
     vend:SetEnabled(G.Vendor:IsMerchantOpen())
     local rows = G.Crafting:ShoppingRows()
-    local total = 0
-    for _, r in ipairs(rows) do total = total + (r.total or 0) end
+    local total, missing = 0, 0
+    for _, r in ipairs(rows) do
+      if r.total then total = total + r.total else missing = missing + 1 end
+    end
     summary:SetText(("%d items, about %s still to buy.  %sLeft-click: buy on AH. Right-click: remove.|r")
-      :format(#rows, G.Money(total), GRAY))
+      :format(#rows, G.Money(total) .. (missing > 0 and (" + %d unpriced"):format(missing) or ""), GRAY))
     list:SetData(rows)
   end
 end
@@ -1484,7 +1491,7 @@ UI.builders.sell = function(page)
         if r.vendorBetter then return GOLD .. "Vendor|r" end
         return r.price and G.MoneyShort(r.price) or GRAY .. "?|r" end, sort = function(r) return r.price end },
     { title = "Profit each", width = 84, align = "RIGHT", text = function(r) return r.profit and colorMoneyShort(r.profit) or DASH end, sort = function(r) return r.profit end },
-    { title = "Sold/day", width = 56, align = "RIGHT", text = function(r) return (G.Prices:SalesCell(r.itemID, r.count)) end, sort = function(r) return select(2, G.Prices:SalesCell(r.itemID, 0)) end },
+    { title = "Est/day", width = 56, align = "RIGHT", text = function(r) return (G.Prices:SalesCell(r.itemID, r.count)) end, sort = function(r) return select(2, G.Prices:SalesCell(r.itemID, 0)) end },
   }, function(r, mouse)
     if mouse == "RightButton" then G.Lister:Never(r.itemID, not G.db.neverList[r.itemID]) return end
     S:Select(r.itemID)
@@ -1838,7 +1845,7 @@ UI.builders.settings = function(page)
   end, function() return S.source end, function(v) S.source = v; G:Fire("PRICES_UPDATED") end))
 
   row("Value items by", Cycle(page, 300, function()
-    return { { "min", "Lowest current buyout" }, { "market", "Market value (cheapest 25%)" } }
+    return { { "min", "Lowest current buyout" }, { "market", "Market value (weighted median)" } }
   end, function() return S.valueBy end, function(v) S.valueBy = v; G:Fire("PRICES_UPDATED") end))
 
   row("AH cut", Cycle(page, 300, function()
@@ -1883,7 +1890,7 @@ UI.builders.settings = function(page)
     local lines = {}
     if s and s.time then
       local h = G.Prices:ActiveHouse()
-      lines[#lines + 1] = GOLD .. "Live prices:|r data from " .. G.Ago(s.time) .. ", " .. (h and ("using " .. G.Prices:HouseName(h) .. ".") or (RED .. (G.Prices:HouseProblem() or "?") .. "|r."))
+      lines[#lines + 1] = GOLD .. "Feed published:|r " .. G.Ago(s.time) .. ", " .. (h and ("using " .. G.Prices:HouseName(h) .. ".") or (RED .. (G.Prices:HouseProblem() or "?") .. "|r."))
       lines[#lines + 1] = "The Gilded app keeps them fresh; type /reload to load newer prices."
     else
       lines[#lines + 1] = GOLD .. "Live prices:|r not set up. Prices come from your in-game scans. Run the Gilded app (Gilded.exe) for hourly prices without scanning."

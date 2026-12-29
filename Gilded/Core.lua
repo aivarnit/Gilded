@@ -594,11 +594,10 @@ SlashCmdList.GILDED = function(msg)
   elseif cmd == "dock" then local ok, err = pcall(G.AHTab.Dock, G.AHTab); if not ok then G:Error("dock", err) end
   elseif cmd == "debug" then G.debug = not G.debug; G:Print("debug " .. (G.debug and "on" or "off"))
   elseif cmd == "price" and rest ~= "" then
-    local id = tonumber(rest) or G.IDFromLink(rest) or G.IDFromName(rest)
+    local id = tonumber(rest) or G.KeyFromLink(rest) or G.IDFromName(rest)
     if not id then G:Print("unknown item: " .. rest) return end
-    local p = G.Prices:Get(id)
-    G:Print(G.ItemName(id) .. ": min " .. G.Money(p and p.min) .. ", market " .. G.Money(p and p.market)
-      .. ", vendor " .. G.Money(G.Vendor:Sell(id)) .. (p and (" (" .. p.src .. ", " .. G.Ago(p.t) .. ")") or ""))
+    G:Print(G.ItemName(id) .. " vendor " .. G.Money(G.Vendor:Sell(id)))
+    G.Prices:Diagnostics(id, function(label, value) G:Print(label .. "  " .. value) end)
   else
     G:Print("/gilded [scan | flips | ahflips | names | craft | shop | sell | ledger | bags | house | minimap | price <item> | check | diag]")
   end

@@ -4,34 +4,22 @@ G = G or _G.Gilded
 local P = {}
 G.Prices = P
 
--- Market value from a list of listings { {unit, qty}, ... }:
--- weighted average of the cheapest 25% of units, then drop anything above 1.5x that
--- average and recompute. Robust against a single troll listing at 9999g.
+-- Model 2: lower quantity-weighted median. A single cheap unit cannot set
+-- the market when the majority is at a different price. Two-way ties stay conservative.
 function P.Stats(listings)
   if not listings or #listings == 0 then return end
   table.sort(listings, function(a, b) return a[1] < b[1] end)
   local total = 0
-  for i = 1, #listings do total = total + listings[i][2] end
-  local want = math.max(1, math.ceil(total * 0.25))
-  local function avgUpTo(limitPrice)
-    local n, sum = 0, 0
-    for i = 1, #listings do
-      local unit, qty = listings[i][1], listings[i][2]
-      if limitPrice and unit > limitPrice then break end
-      local take = math.min(qty, want - n)
-      if take <= 0 then break end
-      n = n + take
-      sum = sum + unit * take
+  for _, l in ipairs(listings) do total = total + l[2] end
+  local remaining = math.ceil(total / 2)
+  for _, l in ipairs(listings) do
+    remaining = remaining - l[2]
+    if remaining <= 0 then
+      return math.max(1, math.floor(listings[1][1])), math.max(1, math.floor(l[1] + 0.5)), total
     end
-    if n == 0 then return nil end
-    return sum / n
   end
-  local avg = avgUpTo(nil)
-  local market = avgUpTo(avg * 1.5) or avg
-  return math.floor(listings[1][1]), math.floor(market + 0.5), total
 end
 
--- ---------------------------------------------------------------- houses (sync data)
 local function sync() return _G.GildedSyncData end
 
 function P:HouseIDs()
@@ -126,7 +114,7 @@ function P:ScanOwner(prices)
   if not (d and d.houses) then return nil end
   local sample = {}
   for itemID, row in pairs(prices or {}) do
-    if G.Suffix(itemID) == 0 and row[1] and row[1] > 0 and row[4] then sample[#sample + 1] = { itemID, row[1], G.Day(row[4]) } end
+    if G.Suffix(itemID) == 0 and (row[3] or 0) > 0 and row[1] and row[1] > 0 and row[4] then sample[#sample + 1] = { itemID, row[1], G.Day(row[4]) } end
     if #sample >= 1500 then break end
   end
   for id, items in pairs(d.houses) do
@@ -241,7 +229,7 @@ function P:AutoMatch(seen)
   if not seen then
     seen = {}
     for itemID, row in pairs(G.db.prices) do
-      if row[1] and row[4] and row[4] > time() - 3 * 3600 then seen[itemID] = row[1] end
+      if row[1] and (row[3] or 0) > 0 and row[4] and row[4] > time() - 3 * 3600 then seen[itemID] = row[1] end
     end
   end
   local best, bestScore, bestN, second, houses = nil, 0, 0, 0, 0
@@ -307,26 +295,63 @@ function P:SyncRow(key)
   return h.items[key]
 end
 
--- Returns { min, market, qty, t, src, flipQty, flipProfit } or nil.
-local cache = {}
-function P:Get(itemID)
+-- The first eight fields remain readable by older clients. Field 9 is
+-- observation time, not publication time. A scan wins ties.
+function P:FeedTime(row)
+  local s = sync()
+  return row and row[9] or (s and s.time) or 0
+end
+
+function P:PreferFeed(scanTime, feedTime)
+  if not feedTime then return false end
+  if not scanTime or G.settings.source == "sync" then return true end
+  return G.settings.source ~= "scan" and feedTime > scanTime
+end
+
+-- When a new-format snapshot omits a formerly listed item, its oldest
+-- endpoint is the conservative time at which the absence was observed.
+local oldest = setmetatable({}, { __mode = "k" })
+function P:SnapshotTime(items)
+  if not items then return nil end
+  if oldest[items] == nil then
+    local stamp
+    for _, row in pairs(items) do
+      if row[9] then stamp = math.min(stamp or row[9], row[9]) end
+    end
+    oldest[items] = stamp or false
+  end
+  return oldest[items] or nil
+end
+
+function P:MissingTime(id)
+  local house = self:ActiveHouse()
+  local h = house and sync().houses[house]
+  if h then
+    if G.Suffix(id) ~= 0 then return self:SnapshotTime(h.named) end
+    return self:SnapshotTime(h.items)
+  end
+end
+
+function P:Get(itemID, allowPairs)
   if not itemID then return end
-  local mine = G.db.prices[itemID]
-  local s, theirs = sync(), self:SyncRow(itemID)
-  local srcSetting = G.settings.source
-  local useSync
-  if srcSetting == "sync" then useSync = theirs ~= nil
-  elseif srcSetting == "scan" then useSync = (mine == nil) and theirs ~= nil
-  else useSync = theirs ~= nil and (not mine or (s.time or 0) > (mine[4] or 0)) end
-  local out = cache
-  if useSync then
-    out.min, out.market, out.qty, out.t, out.src = theirs[1], theirs[2], theirs[3], s.time, "sync"
-    out.flipQty, out.flipProfit = theirs[4], theirs[5]
-    return out
-  elseif mine then
-    out.min, out.market, out.qty, out.t, out.src = mine[1], mine[2], mine[3], mine[4], "scan"
-    out.flipQty, out.flipProfit = nil, nil
-    return out
+  local mine, row = G.db.prices[itemID], self:SyncRow(itemID)
+  -- Older installs may have only the saved listing pairs. A zero-quantity
+  -- observation is authoritative and must never fall back to these pairs.
+  if allowPairs and not mine and not row then
+    local rows = G.Scanner:ListingsOf(itemID)
+    if rows and rows[1] then
+      local low, market, qty = self.Stats(rows)
+      mine = { low, market, qty, (next(G.Scanner.listings) and G.Scanner.listingsTime) or G.db.cheapTime }
+    end
+  end
+  local mt = mine and mine[4] or (row and row[9] and G.db.cheapTime)
+  local ft = row and self:FeedTime(row) or (mine and self:MissingTime(itemID))
+  if self:PreferFeed(mt, ft) then
+    if not row or (row[1] or 0) <= 0 or (row[3] or 0) <= 0 then return end
+    return { min = row[1], market = (row[2] or 0) > 0 and row[2] or row[1], qty = row[3],
+             t = ft, src = "sync", flipQty = row[4], flipProfit = row[5] }
+  elseif mine and (mine[3] or 0) > 0 and (mine[1] or 0) > 0 then
+    return { min = mine[1], market = mine[2] or mine[1], qty = mine[3], t = mt, src = "scan" }
   end
 end
 
@@ -338,28 +363,103 @@ function P:Value(itemID)
   return p.min or p.market
 end
 
--- What it costs to buy one now.
-function P:BuyCost(itemID)
-  local p = self:Get(itemID)
-  return p and (p.min or p.market) or nil
+-- Positive quantities can be split. Negative quantities in the wire format
+-- identify whole-stack buyouts. Only the matching snapshot may supply depth.
+function P:Depth(id, p)
+  if p.src == "scan" then
+    local rows = G.Scanner:ListingsOf(id)
+    if rows and rows[1] and math.floor(rows[1][1]) == p.min
+       and ((next(G.Scanner.listings) and G.Scanner.listingsTime) or G.db.cheapTime) == p.t then return rows end
+  else
+    local row = self:SyncRow(id)
+    if row[10] then
+      local rows = {}
+      for j = 10, #row - 1, 2 do
+        local q = row[j+1]
+        rows[#rows+1] = { row[j], math.abs(q), q < 0 }
+      end
+      return rows
+    end
+  end
+  -- Older snapshots prove only the first unit's price.
+  return { { p.min, 1 } }
+end
+
+-- Total copper required, including any unavoidable excess in a whole stack.
+-- Never fill an unseen tail at the cheapest known price.
+function P:BuyCost(id, quantity, vendor)
+  local need = math.ceil(quantity or 1)
+  if need <= 0 then return 0 end
+  local p = self:Get(id)
+  local cost, bought, maxUnit = 0, 0, nil
+  if p then
+    local levels = self:Depth(id, p)
+    if levels[1] and levels[1][3] then
+      -- Indivisible lots: cheapest per unit may mean buying far too many.
+      -- Retain the cheapest combination for each reachable quantity.
+      local options = { [0] = { cost = 0, qty = 0 } }
+      for _, lot in ipairs(levels) do
+        local nextOptions = {}
+        for q, old in pairs(options) do nextOptions[q] = old end
+        for q, old in pairs(options) do
+          if q < need then
+            local n = math.min(need, q + lot[2])
+            local value = old.cost + math.floor(lot[1] * lot[2] + 0.5)
+            if not nextOptions[n] or value < nextOptions[n].cost then
+              nextOptions[n] = { cost = value, qty = q + lot[2], cap = lot[1] }
+            end
+          end
+        end
+        options = nextOptions
+      end
+      local best, plan
+      for q, option in pairs(options) do
+        if q == need or vendor then
+          local total = option.cost + (need - q) * (vendor or 0)
+          if not best or total < best then best, plan = total, option end
+        end
+      end
+      if not plan then return nil, "insufficient depth" end
+      local via = plan.qty == 0 and "vendor" or (plan.qty < need and "mixed" or "ah")
+      return math.ceil(best), via, plan.qty, plan.cap, plan.cost
+    end
+    for _, l in ipairs(levels) do
+      local unit, qty = l[1], l[2]
+      if vendor and unit >= vendor then break end
+      local take = math.min(need, qty)
+      maxUnit = unit
+      cost, bought, need = cost + unit * take, bought + take, need - take
+      if need <= 0 then return math.ceil(cost - 0.000001), "ah", bought, maxUnit, math.ceil(cost - 0.000001) end
+    end
+  end
+  if vendor then return math.ceil(cost + need * vendor - 0.000001), bought > 0 and "mixed" or "vendor", bought, maxUnit, math.ceil(cost - 0.000001) end
+  return nil, p and "insufficient depth" or "unavailable"
 end
 
 -- ---------------------------------------------------------------- storing scans
 -- Daily candle per item: { low, market, open, close, high, listed }. Index 1 (lowest price
 -- seen that day) and 2 (market) are what older versions stored, so old data still works.
-function P:Observe(itemID, min, market, qty, t)
+function P:Observe(itemID, min, market, qty, t, legacy)
   if not min or min <= 0 then return end
   local h = G.db.history[itemID]
   if not h then h = {}; G.db.history[itemID] = h end
   local day = G.Day(t)
   local c = h[day]
-  if not c then
-    h[day] = { min, market or min, min, min, min, qty }
+  -- Slots 7-9: last observed time, sample count and sum (model 2).
+  if c and c[7] and (legacy or t <= c[7]) then return end
+  if not c or (not legacy and not c[7]) then
+    h[day] = { math.min(min, c and c[1] or min), market or min, min, min, min, qty }
+    if not legacy then h[day][7], h[day][8], h[day][9] = t, 1, market or min end
     return
   end
   if not c[3] then c[3] = c[1] end               -- open (upgrade old entries)
   if min < c[1] then c[1] = min end              -- low
-  c[2] = market or c[2]                          -- market: latest
+  if legacy then
+    c[2] = market or c[2]
+  else
+    c[7], c[8], c[9] = t, c[8] + 1, c[9] + (market or min)
+    c[2] = math.floor(c[9] / c[8] + 0.5)
+  end
   c[4] = min                                     -- close: latest
   if min > (c[5] or c[1]) then c[5] = min end    -- high
   if not c[5] then c[5] = math.max(c[1], c[3]) end
@@ -367,8 +467,7 @@ function P:Observe(itemID, min, market, qty, t)
 end
 
 function P:StoreScan(byItem, scanTime)
-  local prices, history = G.db.prices, G.db.history
-  local day = G.Day(scanTime)
+  local prices = G.db.prices
   local n = 0
   for itemID, listings in pairs(byItem) do
     G.Breathe(1 + #listings / 4)
@@ -381,7 +480,7 @@ function P:StoreScan(byItem, scanTime)
   end
   -- items that had listings before but none now: mark them as not listed
   for itemID, row in pairs(prices) do
-    if not byItem[itemID] and row[4] and row[4] < scanTime then row[3] = 0 end
+    if not byItem[itemID] and row[4] and row[4] <= scanTime then row[3], row[4] = 0, scanTime end
   end
   return n
 end
@@ -392,7 +491,7 @@ function P:PruneHistory()
     for i = #list, 1, -1 do if list[i][1] < cutoff then table.remove(list, i) end end
     if #list == 0 then G.db.sales[itemID] = nil end
   end
-  local keep = G.Day() - (G.settings.historyDays or 30)
+  local keep = G.Day() - (G.settings.historyDays or 30) + 1
   for itemID, h in pairs(G.db.history) do
     local any = false
     for day in pairs(h) do
@@ -418,9 +517,11 @@ local function sharedDays(itemID)
     local text = items[itemID]
     if text then
       days = {}
-      for day, market, low, listed in text:gmatch("(%w+)%.(%w+)%.(%w*)%.(%w+)") do
+      for day, market, low, listed, extra in text:gmatch("(%w+)%.(%w+)%.(%w*)%.(%w+)([^;]*)") do
+        local stamp, count = extra:match("^%.(%w+)%.(%w+)%.%w+$")
         market = tonumber(market, 36)
-        days[tonumber(day, 36)] = { low ~= "" and tonumber(low, 36) or market, market, nil, nil, nil, tonumber(listed, 36) }
+        days[tonumber(day, 36)] = { low ~= "" and tonumber(low, 36) or market, market, nil, nil, nil, tonumber(listed, 36),
+          stamp and tonumber(stamp, 36), count and tonumber(count, 36) }
       end
     end
     unpacked[itemID] = days
@@ -429,23 +530,46 @@ local function sharedDays(itemID)
 end
 
 -- All known days for an item: { [day] = { low, market, open, close, high, listed } } or nil.
--- What this computer recorded wins; the shared history fills the days it doesn't have.
+-- Prefer broader daily coverage. Break ties by observation time, retaining both lows.
 function P:Days(itemID)
   local mine, shared = G.db.history[itemID], sharedDays(itemID)
   if not shared then return mine end
   if not mine then return shared end
   local out = {}
   for day, v in pairs(shared) do out[day] = v end
-  for day, v in pairs(mine) do out[day] = v end
+  for day, v in pairs(mine) do
+    local other = shared[day]
+    if not other then out[day] = v
+    else
+      local a, b = v[8] or 0, other[8] or 0
+      local chosen = (a > b or (a == b and (v[7] or 0) >= (other[7] or 0))) and v or other
+      local latest = (v[7] or 0) >= (other[7] or 0) and v or other
+      out[day] = { math.min(v[1], other[1]), chosen[2], v[3], v[4], v[5], latest[6], chosen[7], chosen[8] }
+    end
+  end
   return out
 end
 
 -- 30-day average of daily market values (used in tooltips and deal checks).
+local function modelDays(id)
+  local days = P:Days(id)
+  if not days then return end
+  local current
+  for day, v in pairs(days) do
+    if v[7] then current = current or {}; current[day] = v end
+  end
+  -- Legacy-only installs can still use their old history. Never pool both models.
+  return current or days
+end
+
 function P:HistoryAvg(itemID)
-  local h = self:Days(itemID)
+  local h = modelDays(itemID)
   if not h then return nil end
   local sum, n = 0, 0
-  for _, v in pairs(h) do sum = sum + (v[2] or v[1]); n = n + 1 end
+  local today = G.Day()
+  for day, v in pairs(h) do
+    if day > today - 30 and day <= today then sum = sum + (v[2] or v[1]); n = n + 1 end
+  end
   if n == 0 then return nil end
   return math.floor(sum / n), n
 end
@@ -455,13 +579,13 @@ end
 -- average down and hide the very deals we're looking for). Median of daily market values,
 -- so one odd day doesn't skew it. Falls back to today's market value.
 -- Returns price, source ("history" | "market"), days used.
-function P:Reference(itemID)
-  local h = self:Days(itemID)
+function P:Reference(itemID, lookback)
+  local h = modelDays(itemID)
   local today = G.Day()
   if h then
     local vals = {}
     for day, v in pairs(h) do
-      if day < today and day >= today - 14 then vals[#vals + 1] = v[2] or v[1] end
+      if day < today and day >= today - (lookback or 14) then vals[#vals + 1] = v[2] or v[1] end
     end
     if #vals >= 1 then
       table.sort(vals)
@@ -483,7 +607,7 @@ function P:Agreement(itemID)
   local usual, src, total = self:Reference(itemID)
   if src ~= "history" then return 0, 0 end
   local today, agree = G.Day(), 0
-  for day, v in pairs(self:Days(itemID)) do
+  for day, v in pairs(modelDays(itemID)) do
     local price = v[2] or v[1]
     if day < today and day >= today - 14 and price >= usual * 0.75 and price <= usual * 1.25 then agree = agree + 1 end
   end
@@ -523,7 +647,7 @@ function P:RecordSyncHistory()
   if not (s and s.time and house and s.houses[house]) then return end
   if (G.db.syncHistoryTime or 0) >= s.time then return end
   for itemID, row in pairs(s.houses[house].items) do
-    if row[1] and row[1] > 0 then self:Observe(itemID, row[1], row[2], row[3], s.time) end
+    if row[1] and row[1] > 0 then self:Observe(itemID, row[1], row[2], row[3], self:FeedTime(row), not row[9]) end
   end
   G.db.syncHistoryTime = s.time
 end
@@ -549,27 +673,23 @@ G:On("PLAYER_LOGIN", function()
 end)
 
 -- ---------------------------------------------------------------- sales speed
--- How fast an item sells. Live feed: real counts from auction ids (bought + a few cancelled).
+-- Both sources infer sales from missing stock. Cancellations can look like sales.
 -- In-game: an estimate from comparing two of your scans (also counts expired auctions, so it
 -- runs a little high). Returns { perDay, perHour, hours, src } or nil when unknown.
 -- src: "feed", "scan" or "estimate" (gear with a suffix, see namedSales).
 local salesOut = {}
 
--- One suffix on one piece sells too rarely to count on its own. The feed also counts the piece
--- with all its suffixes together, so start from that, shared out by copies listed, and mix in the
--- exact count as it builds up: the start weighs as much as one day of counting.
+-- Listings measure supply, not demand. Do not allocate base-item sales to a
+-- suffix. Require at least two hours of observations for that exact key.
 local function namedSales(key)
-  local s, base = _G.GildedSyncData, G.BaseID(key)
-  local all, piece = P:Sales(base), P:SyncRow(base)
-  if not (all and all.src == "feed" and piece and (piece[3] or 0) > 0) then return nil end
-  local row = P:SyncRow(key)
-  local pieceDay, copies = all.perDay, row and row[3] or 1
-  local perDay = pieceDay * math.min(1, copies / piece[3])
-  local hours = row and s.namedSince and math.min(24, math.max(0, (s.time - s.namedSince) / 3600)) or 0
-  local counted = hours > 0 and row[7] or 0
-  perDay = (perDay + counted) / (1 + hours / 24)
-  salesOut.perDay, salesOut.perHour, salesOut.hours, salesOut.src = perDay, perDay / 24, hours, "estimate"
-  salesOut.counted, salesOut.pieceDay = counted, pieceDay
+  local s, row = sync(), P:SyncRow(key)
+  if not (row and row[7] and s.namedSince) then return end
+  local hours = math.min(24, (P:FeedTime(row) - s.namedSince) / 3600)
+  if hours < 2 then return end
+  local piece = P:SyncRow(G.BaseID(key))
+  salesOut.perDay, salesOut.perHour = row[7], row[6] or 0
+  salesOut.hours, salesOut.src = hours, "estimate"
+  salesOut.counted, salesOut.pieceDay = row[7], piece and piece[7] or nil
   return salesOut
 end
 
@@ -581,8 +701,8 @@ function P:Sales(itemID)
     if est then return est end
     s = nil -- unknown there, not unsold: use your own scans
   end
-  if s and house and since and s.time and s.time > since then
-    local hours = (s.time - since) / 3600
+  if s and house and since and self:FeedTime(row) > since then
+    local hours = (self:FeedTime(row) - since) / 3600
     if hours >= 0.9 then
       salesOut.perHour = row and row[6] or 0
       salesOut.perDay = row and row[7] or 0
@@ -654,7 +774,7 @@ function P:SalesCell(itemID, listed)
   local days = self:SupplyDays(itemID, listed)
   local color = "|cffff5555"
   if days and days <= 1 then color = "|cff33ff99" elseif days and days <= 3 then color = "|cffffd100" end
-  local prefix = sales.src ~= "feed" and "~" or ""
+  local prefix = "~"
   return color .. prefix .. fmtCount(sales.perDay) .. "|r", sales.perDay
 end
 
@@ -665,15 +785,57 @@ function P:SalesLines(itemID, listed, add)
     or ("est. from your scans, %s"):format(sales.hours >= 1 and (math.floor(sales.hours * 10 + 0.5) / 10 .. "h") or (math.floor(sales.hours * 60) .. " min"))
   if sales.src == "estimate" then
     add("Sold (estimate)", ("~%s/day"):format(fmtCount(sales.perDay)))
-    add("This piece, any suffix", ("%s/day"):format(fmtCount(sales.pieceDay)))
+    if sales.pieceDay then add("This piece, any suffix", ("%s/day"):format(fmtCount(sales.pieceDay))) end
     if sales.hours >= 1 then add("This exact suffix", ("%s in the last %dh"):format(fmtCount(sales.counted), math.floor(sales.hours + 0.5))) end
   else
-    add("Sold", ("%s/day  (%s/hour, %s)"):format(fmtCount(sales.perDay), fmtCount(sales.perHour), window))
+    add("Sold (estimate)", ("%s/day  (%s/hour, %s)"):format(fmtCount(sales.perDay), fmtCount(sales.perHour), window))
   end
+  add("Inferred removals", "May include cancellations")
   local days = self:SupplyDays(itemID, listed)
   if days and listed and listed > 0 then
     local txt = days == math.huge and "|cffff5555nothing selling|r"
       or (days < 1 and ("|cff33ff99under a day|r") or ((days <= 3 and "|cffffd100" or "|cffff5555") .. ("about %s days|r"):format(fmtCount(days))))
     add(("%d listed lasts"):format(listed), txt)
   end
+end
+
+
+-- Compare a realistic sale with today's ask. A lone expensive listing does
+-- not override a lower established reference.
+function P:ExpectedSale(id)
+  local p = self:Get(id)
+  if not p then return nil end
+  local usual, source = self:Reference(id)
+  return source == "history" and math.min(p.min, usual) or p.min
+end
+
+-- On-demand only. Avoid walking the ledger for every search or crafting row.
+function P:Diagnostics(id, add)
+  local p, scan, feed = self:Get(id), G.db.prices[id], self:SyncRow(id)
+  add("Selected snapshot", p and (p.src .. ", " .. G.Ago(p.t)) or "Unavailable")
+  if scan then add("Scan", G.Ago(scan[4])) end
+  if feed then add(feed[9] and "Feed observation" or "Legacy feed publication", G.Ago(self:FeedTime(feed))) end
+  if sync() and sync().time then add("Published", G.Ago(sync().time)) end
+  add("Available", p and G.Commas(p.qty) or "0 known")
+  add("Lowest / market", G.Money(p and p.min) .. " / " .. G.Money(p and p.market))
+  add("Buy 20 (AH)", G.Money((self:BuyCost(id, 20))))
+  for _, n in ipairs({7, 14}) do
+    local price, src, days = self:Reference(id, n)
+    add(n .. "d median", src == "history" and (G.Money(price) .. " (" .. days .. " days)") or "Too little history")
+  end
+  local avg, count = self:HistoryAvg(id)
+  add("30d mean", avg and (G.Money(avg) .. " (" .. count .. " days)") or "Unknown")
+  add("Estimated sale before cut", G.Money(self:ExpectedSale(id)))
+  local agree, days = self:Agreement(id)
+  add("Price confidence", (days >= 3 and agree >= 0.75 * days and "High" or (agree >= 2 and "Medium" or "Low")))
+  local spent, bought, received, sold = 0, 0, 0, 0
+  for _, e in ipairs(G.db.ledger) do
+    if e.item == id and e.t >= time() - 30 * 86400 then
+      if e.kind == "ahbuy" then spent, bought = spent + e.amount, bought + e.qty end
+      if e.kind == "ahsale" then received, sold = received + e.amount, sold + e.qty end
+    end
+  end
+  if bought > 0 then add("Your 30d average buy", G.Money(spent / bought)) end
+  if sold > 0 then add("Your 30d average sale (net)", G.Money(received / sold) .. " (" .. sold .. " sold)") end
+  self:SalesLines(id, p and p.qty, add)
 end

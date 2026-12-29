@@ -198,35 +198,28 @@ function C:Recipes(prof, knownOnly)
 end
 
 -- ---------------------------------------------------------------- profit math
--- Cheapest way to get one reagent: AH or vendor. Returns copper, source or nil.
-function C:ReagentCost(itemID)
-  local ah = G.Prices:BuyCost(itemID)
-  local vendor = G.Vendor:Buy(itemID)
-  if ah and vendor then
-    if vendor <= ah then return vendor, "vendor" end
-    return ah, "ah"
-  end
-  if vendor then return vendor, "vendor" end
-  if ah then return ah, "ah" end
+-- Total cost of the requested quantity, not the first unit times quantity.
+function C:ReagentCost(itemID, qty)
+  return G.Prices:BuyCost(itemID, qty, G.Vendor:Buy(itemID))
 end
 
 -- Fills recipe r with cost, ahNet (after cut), vendor value, profits. missing = list of unpriced reagents.
 function C:Evaluate(r)
   local cost, missing = 0, nil
   for itemID, qty in pairs(r.reagents) do
-    local c = self:ReagentCost(itemID)
-    if c then cost = cost + c * qty
+    local c = self:ReagentCost(itemID, qty)
+    if c then cost = cost + c
     else missing = missing or {}; missing[#missing + 1] = itemID end
   end
   local cut = G.settings.ahCut or 0.05
-  local ahUnit = G.Prices:Value(r.out)
+  local ahUnit = G.Prices:ExpectedSale(r.out)
   local vendorUnit = G.Vendor:Sell(r.out)
   r.cost = cost
   r.missing = missing
   r.ahNet = ahUnit and math.floor(ahUnit * (1 - cut) * r.outQty) or nil
   r.vendorValue = vendorUnit and math.floor(vendorUnit * r.outQty) or nil
-  r.ahProfit = r.ahNet and (r.ahNet - cost) or nil
-  r.vendorProfit = r.vendorValue and (r.vendorValue - cost) or nil
+  r.ahProfit = not missing and r.ahNet and (r.ahNet - cost) or nil
+  r.vendorProfit = not missing and r.vendorValue and (r.vendorValue - cost) or nil
   local best, via = nil, nil
   if r.ahProfit then best, via = r.ahProfit, "AH" end
   if r.vendorProfit and (not best or r.vendorProfit > best) then best, via = r.vendorProfit, "Vendor" end
@@ -263,9 +256,10 @@ function C:ShoppingRows()
   for itemID, want in pairs(G.db.shopping) do
     local have = G.CountOwned(itemID)
     local need = math.max(0, want - have)
-    local unit, src = self:ReagentCost(itemID)
+    local total, src, ahQty, maxUnit, ahCost = self:ReagentCost(itemID, need)
+    local unit = total and need > 0 and total / need or nil
     rows[#rows + 1] = { itemID = itemID, want = want, have = have, need = need, unit = unit, src = src,
-      total = unit and unit * need or nil }
+      total = total, ahQty = ahQty, maxUnit = maxUnit, ahCost = ahCost }
   end
   table.sort(rows, function(a, b) return (a.total or 0) > (b.total or 0) end)
   return rows

@@ -3,7 +3,10 @@ REPO = pathlib.Path(__file__).resolve().parent.parent
 spec = importlib.util.spec_from_file_location("gs", REPO / "GildedSync" / "gilded_sync.py")
 gs = importlib.util.module_from_spec(spec); spec.loader.exec_module(gs)
 
+# Tests should never download production history or depend on the current seed.
+os.environ.pop("GITHUB_REPOSITORY", None)
 tmp = tempfile.mkdtemp()
+gs.SEED_PATH = os.path.join(tmp, "no-seed.json.gz")
 gs.CACHE_DIR = os.path.join(tmp, "cache")
 addon = os.path.join(tmp, "Gilded"); shutil.copytree(REPO / "Gilded", addon)
 calls = []
@@ -40,10 +43,10 @@ cfg = dict(gs.DEFAULT_CONFIG, addon_folder=addon)
 api = FakeAPI()
 gs.sync_once(api, cfg)
 lua = open(os.path.join(addon, "Data", "SyncData.lua")).read()
-assert "[2589]={8,10,120,20,100,0,0}" in lua, "flip calc / stats"
-assert "[2996]=25" in lua, "recipe reagent vendor price"   # market: cheapest 25% of 120 = 30 units: 20@8 + 10@15 = 10.33 -> 10
-assert "[9999]={300,300,1,1,200,0,0}" in lua
-assert "[2570]={400,400,2,0,0,0,0}" in lua
+assert "[2589]={8,15,120,20,100,0,0,0," in lua, "flip calc / stats"
+assert "[2996]=25" in lua, "recipe reagent vendor price"
+assert "[9999]={300,300,1,1,200,0,0,0," in lua
+assert "[2570]={400,400,2,0,0,0,0,0," in lua
 assert "[125]" not in lua, "empty house dropped"
 assert 'name = "US PvP Alliance"' in lua                       # our name, not Blizzard's
 assert gs.lua_str('Alliance "Main"') == '"Alliance \\"Main\\""'
@@ -60,7 +63,7 @@ feed_path = os.path.join(tmp, "feed-us.json.gz")
 gs.build_feed(api, cfg, feed_path)
 feed = json.load(gzip.open(feed_path, "rt"))
 assert feed["format"] == 1 and set(feed["houses"]) == {"110", "111"}, feed["houses"].keys()
-assert feed["houses"]["110"]["items"]["2589"][:5] == [8, 10, 120, 20, 100]
+assert feed["houses"]["110"]["items"]["2589"][:5] == [8, 15, 120, 20, 100]
 assert feed["vendorSell"]["2996"] == 25 and feed["recipes"]["1"]["o"] == 2570
 json.dump(feed, open(os.path.join(tmp, "feed.json"), "w"))
 # ---------------------------------------------------------------- sales tracking
@@ -89,7 +92,7 @@ sapi = SalesAPI()
 fp = os.path.join(tmp, "feed-sales.json.gz")
 gs.build_feed(sapi, cfg, fp)
 f0 = json.load(gzip.open(fp, "rt"))
-assert f0["houses"]["110"]["items"]["2589"][5:] == [0, 0], f0["houses"]["110"]["items"]["2589"]
+assert f0["houses"]["110"]["items"]["2589"][5:7] == [0, 0], f0["houses"]["110"]["items"]["2589"]
 clock[0] += 3600; step[0] = 1
 gs.build_feed(sapi, cfg, fp)
 f1 = json.load(gzip.open(fp, "rt"))
@@ -273,7 +276,7 @@ gs.write_gz(gs.SEED_PATH, {"format": 1, "time": 1, "region": "us", "houses": {"1
 assert gs.update_history(hfeed(D * 86400 + 10, 90, 100, 5), hp)
 assert gs.update_history(hfeed(D * 86400 + 9000, 95, 110, 6), hp)
 got = gs.read_gz(hp)["houses"]["110"]["items"]
-assert gs.unpack_days(got["2589"]) == {D - 3: [50, 50, 1], D: [110, 90, 6]}, got   # seed kept, day merged, old day dropped
+assert gs.unpack_days(got["2589"]) == {D - 3: [50, 50, 1], D: [105, 90, 6, D * 86400 + 9000, 2, 210]}, got   # seed kept, day merged, old day dropped
 assert "77" not in got
 # in GitHub Actions the published copy is read back when the cache is gone...
 import shutil, urllib.error
@@ -295,3 +298,22 @@ assert gs.update_history(hfeed((D + 2) * 86400, 1, 1, 1), hp) is False and not o
 gs.download = real_download
 del os.environ["GITHUB_REPOSITORY"]
 print("history ok")
+
+# Pricing v2. Check the wire format used by both the addon zip and desktop app.
+assert gs.stats([(10000, 1), (100000, 4)]) == (10000, 100000, 5)
+assert gs.stats([(12.5, 2)]) == (12, 13, 2)
+assert feed["houses"]["110"]["items"]["2589"][9:] == [8, 20, 15, 100]
+assert feed["houses"]["110"]["items"]["2570"][9:] == [400, -2]
+assert gs.read_gz(fp4)["houses"]["111"]["items"]["2589"][8] == int(gs.parsedate_to_datetime(sa.lm).timestamp())
+gs.CACHE_DIR = os.path.join(tmp, "pricing")
+gs.update_sales("repost", {"1": (2589, 20, "VERY_LONG")}, now=10000)
+assert gs.update_sales("repost", {"2": (2589, 20, "VERY_LONG")}, now=13600)[1] == {}
+gs.save_json("items-forever.json", {"2589": 10000})
+assert gs.fetch_vendor_prices(api, [2589], False)["2589"] == 13
+sample = hfeed((D + 1) * 86400, 80, 100, 2)
+sample["houses"]["110"]["items"]["2589"].extend([0, 0, 0, D * 86400 + 50])
+merged = {}
+gs.add_to_history(merged, sample)
+gs.add_to_history(merged, sample)
+assert merged["110"]["2589"] == {D: [100, 80, 2, D * 86400 + 50, 1, 100]}
+print("pricing v2 ok")

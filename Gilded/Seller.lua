@@ -113,12 +113,12 @@ end
 
 local function scanListings(key)
   local out = {}
-  local list, when = G.Scanner:ListingsOf(key), G.db.cheapTime or 0
-  -- the download, when it's newer: only the cheapest copy, and for gear with a suffix the second one
-  local s, row = _G.GildedSyncData, G.Prices:SyncRow(key)
-  if row and (row[1] or 0) > 0 and (row[3] or 1) > 0 and G.settings.source ~= "scan" and ((s.time or 0) > when or not list) then
-    list, when = { { row[1], 1 } }, s.time or 0
-    if G.Suffix(key) ~= 0 and (row[8] or 0) > 0 then list[2] = { row[8], 1 } end
+  local p = G.Prices:Get(key, true)
+  if not p then return out end
+  local list, when = G.Prices:Depth(key, p), p.t
+  if p.src == "sync" and G.Suffix(key) ~= 0 and #list == 1 and list[1][2] == 1 then
+    local row = G.Prices:SyncRow(key)
+    if (row[8] or 0) > 0 then list[2] = { row[8], 1 } end
   end
   for _, l in ipairs(list or {}) do out[#out + 1] = { unit = l[1], qty = l[2] } end
   return out, #out > 0 and when or nil
